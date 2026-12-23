@@ -17,7 +17,7 @@ body,[data-color]{--frame:light-dark(oklch(.915 var(--c) var(--h)),oklch(.235 ca
 *{box-sizing:border-box;margin:0}html,body,#app{height:100%}body{color:var(--ink);overflow:hidden;user-select:none;cursor:default}
 button,input,textarea,select{font:inherit;color:inherit}button{border:0;background:none;padding:0;cursor:default}
 :focus{outline:none}:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-.i{display:block;flex:none}.fav{flex:none;border-radius:3px;display:block;object-fit:contain}.fav.none{color:var(--mute)}
+.i{display:block;flex:none}.fav{flex:none;border-radius:3px;display:block;object-fit:contain}.fav:not(.none){background:light-dark(transparent,oklch(1 0 0/.88))}.fav.none{color:var(--mute)}
 .btn{height:30px;padding:0 13px;border-radius:8px;background:var(--field);font-weight:500;font-size:13px;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;justify-content:center}.btn:hover{background:var(--line)}.btn.main{background:var(--accent);color:var(--on-accent)}.btn.main:hover{filter:brightness(1.07)}.btn.danger{color:var(--stop)}.btn:disabled{opacity:.45}
 .field{height:32px;width:100%;padding:0 10px;border-radius:8px;border:1px solid var(--line);background:var(--field);user-select:text}textarea.field{height:auto;padding:8px 10px;resize:none;line-height:1.45}.field::placeholder{color:var(--mute);opacity:.85}.field:focus{outline:2px solid var(--accent);outline-offset:-1px}
 .err{color:var(--stop)}.mute{color:var(--mute)}

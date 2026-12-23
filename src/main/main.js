@@ -1,4 +1,4 @@
-import { app, BaseWindow, WebContentsView, session, ipcMain, protocol, net, Menu, dialog, clipboard, powerMonitor, shell as os, nativeTheme } from 'electron';
+import { app, screen, BaseWindow, WebContentsView, session, ipcMain, protocol, net, Menu, dialog, clipboard, powerMonitor, shell as os, nativeTheme } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import nodeOs from 'node:os';
@@ -11,7 +11,7 @@ import { Redactor } from '../core/redact.js';
 import { Tasks } from '../core/tasks.js';
 import { Activity } from '../core/activity.js';
 import { AgentServer } from '../core/server.js';
-import { id, webOrigin, originIsSecure } from '../core/util.js';
+import { id, webOrigin, originIsSecure, readJson } from '../core/util.js';
 import { Browser, Driver, SEARCH } from './browser.js';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
@@ -61,7 +61,10 @@ const start = async () => {
   ui.setPermissionRequestHandler((_w, _p, cb) => cb(false));
   const uiPrefs = { session: ui, preload: path.join(ROOT, 'src/preload/ui.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false };
 
-  win = new BaseWindow({ width: 1320, height: 860, minWidth: 760, minHeight: 480, title: 'Portico', titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 19 }, backgroundColor: nativeTheme.shouldUseDarkColors ? '#1b201e' : '#dde5e0' });
+  // Reopen where the window was, if that place is still on a screen.
+  const old = readJson(path.join(dir, 'session.json'), null)?.ui?.bounds, area = old && screen.getDisplayMatching(old).workArea;
+  const fits = old && old.x + 100 < area.x + area.width && old.x + old.width > area.x + 100 && old.y >= area.y && old.y + 60 < area.y + area.height;
+  win = new BaseWindow({ width: 1320, height: 860, ...(fits ? old : {}), minWidth: 760, minHeight: 480, title: 'Portico', titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 19 }, backgroundColor: nativeTheme.shouldUseDarkColors ? '#1b201e' : '#dde5e0' });
   shellView = new WebContentsView({ webPreferences: uiPrefs });
   overlayView = new WebContentsView({ webPreferences: { ...uiPrefs, transparent: true } });
   overlayView.setBackgroundColor('#00000000'); overlayView.setVisible(false);
@@ -107,6 +110,7 @@ const start = async () => {
   });
 
   win.on('resize', () => browser.layout());
+  for (const e of ['resized', 'moved']) win.on(e, () => { if (!win.isFullScreen()) { browser.ui.bounds = win.getBounds(); browser.changed(); } });
   win.on('close', () => { quitting = true; vault.lock(); browser.save(); });
   win.on('closed', () => app.quit());
   for (const e of ['enter-full-screen', 'leave-full-screen']) win.on(e, push);

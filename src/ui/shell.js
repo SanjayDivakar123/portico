@@ -74,6 +74,8 @@ function Find({ s, style }) {
     <span class="mute g">${s.find.text ? (s.find.of ? `${s.find.at} of ${s.find.of}` : 'Not found') : ''}</span><button class="ib" aria-label="Previous match" onClick=${() => go(false)}><${Icon} n="up" /></button><button class="ib" aria-label="Next match" onClick=${() => go(true)}><${Icon} n="dn" /></button><button class="ib" aria-label="Close find" onClick=${() => quiet('find', null)}><${Icon} n="x" /></button></div>`;
 }
 
+// Agents often answer in Markdown. Show bold and code; everything else stays plain text. Never HTML.
+const rich = (s) => s.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/).map((p) => (/^\*\*.+\*\*$/.test(p) ? html`<b>${p.slice(2, -2)}</b>` : /^`.+`$/.test(p) ? html`<code>${p.slice(1, -1)}</code>` : p.replace(/^#{1,4} /gm, '')));
 const STATUS = { queued: ['Waiting for agent', 'mute'], running: ['Working', ''], done: ['Done', 'ok'], failed: ['Failed', 'err'], stopped: ['Stopped', 'mute'] };
 function Panel({ s }) {
   const [text, setText] = useState(''), [who, setWho] = useState(''), [att, setAtt] = useState(true), [err, setErr] = useState(''); const ref = useRef();
@@ -87,7 +89,7 @@ function Panel({ s }) {
     <div class="tasks">${s.tasks.length ? s.tasks.map((t) => { const a = s.agents.find((x) => x.id === t.agentId), [label, tone] = STATUS[t.status], p = t.progress.at(-1), late = t.status === 'queued' && Date.now() - t.created > 20_000;
       return html`<article class="task" key=${t.id}><div class="h"><b>${a?.name ?? 'Removed agent'}</b>${ago(t.created)}<span class="s" style=${tone === 'ok' ? 'color:var(--ok)' : tone === 'err' ? 'color:var(--stop)' : ''}>${t.status === 'running' ? html`<i class="spin" style="width:11px;height:11px" />` : null}${label}</span></div>
         <div class="q">${t.text}</div>${t.tab ? html`<div class="p"><${Icon} n="link" s="12" /><span>${t.tab.title || host(t.tab.url)}</span></div>` : null}
-        ${p && t.status === 'running' ? html`<div class="p">${p.text}</div>` : null}${late ? html`<div class="p">${a?.name ?? 'The agent'} has not picked this up. Check that it is running and listening.</div>` : null}${t.result ? html`<div class="res">${t.result}</div>` : null}
+        ${p && t.status === 'running' ? html`<div class="p">${p.text}</div>` : null}${late ? html`<div class="p">${a?.name ?? 'The agent'} has not picked this up. Check that it is running and listening.</div>` : null}${t.result ? html`<div class="res">${rich(t.result)}</div>` : null}
         <div class="x">${['queued', 'running'].includes(t.status) ? html`<button class="btn danger" onClick=${() => quiet('stopTask', t.id)}>${t.status === 'queued' ? 'Cancel' : 'Stop'}</button>` : html`${t.result ? html`<button class="btn" onClick=${() => quiet('copyText', t.result)}>Copy</button>` : null}<button class="btn" onClick=${() => { setText(t.text); ref.current?.focus(); }}>Use Again</button><button class="btn" onClick=${() => quiet('removeTask', t.id)}>Remove</button>`}</div></article>`; })
       : html`<div class="empty" style="height:auto;padding-top:60px"><p>Tasks and their results appear here.</p></div>`}</div>`
     : html`<div class="empty"><h1>No agents yet</h1><p>Pair an agent, on this Mac or another computer, and you can hand it work from here.</p><button class="btn main" onClick=${() => quiet('view', 'agents')}>Pair an Agent</button></div>`}</section>`;

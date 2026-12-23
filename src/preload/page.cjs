@@ -39,7 +39,7 @@ function label(el) {
 function describe(el, r) {
   let s = `[${refOf(el)}] ${r} "${label(el)}"`;
   if (el.localName === 'a') { try { const u = new URL(el.href); s += ` -> ${squash(u.origin === location.origin ? u.pathname + u.search : u.href, 150)}`; } catch {} }
-  if (r === 'dropdown') s += ` = "${squash(el.selectedOptions[0]?.text)}" (options: ${[...el.options].slice(0, 30).map((o) => squash(o.text, 40)).join(' | ')})`;
+  if (r === 'dropdown') s += secretField(el) ? ' = (hidden)' : ` = "${squash(el.selectedOptions[0]?.text)}" (options: ${[...el.options].slice(0, 30).map((o) => squash(o.text, 40)).join(' | ')})`;
   else if (['input', 'textarea'].includes(el.localName) && /textbox|password|slider|combobox|searchbox|spin/.test(r)) s += secretField(el) ? (el.value ? ' = (hidden)' : ' (empty)') : el.value ? ` = "${squash(el.value)}"` : ' (empty)';
   if (el.checked || el.getAttribute('aria-checked') === 'true') s += ' (checked)';
   if (el.disabled || el.getAttribute('aria-disabled') === 'true') s += ' (disabled)';
