@@ -1,0 +1,27 @@
+{
+  "name": "portico",
+  "productName": "Portico",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A sidebar browser your own agents can use, with permissions you control. Portico is a placeholder name.",
+  "type": "module",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/unit/*.test.js",
+    "e2e": "node test/e2e/run.mjs",
+    "package": "node scripts/package.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "htm": "3.1.1",
+    "selfsigned": "5.5.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@electron/fuses": "2.1.3",
+    "@electron/packager": "20.3.1",
+    "electron": "45.8.2",
+    "playwright-core": "1.66.1"
+  }
+}

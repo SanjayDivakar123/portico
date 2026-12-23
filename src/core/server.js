@@ -1,0 +1,139 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import selfsigned from 'selfsigned';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { readJson, writeJson } from './util.js';
+import { buildMcpServer } from './tools.js';
+
+const MAX_BODY = 1024 * 1024;
+export const spkiPin = (cert) => crypto.createHash('sha256').update(new crypto.X509Certificate(cert).publicKey.export({ type: 'spki', format: 'der' })).digest('base64');
+
+export async function loadIdentity(file) {
+  const old = readJson(file, null);
+  if (old?.key && old?.cert) return { ...old, pin: spkiPin(old.cert) };
+  const pem = await selfsigned.generate([{ name: 'commonName', value: 'portico-browser' }], {
+    keyType: 'ec', curve: 'P-256', algorithm: 'sha256', notAfterDate: new Date(Date.now() + 10 * 365 * 864e5) });
+  const made = { key: pem.private, cert: pem.cert };
+  writeJson(file, made);
+  return { ...made, pin: spkiPin(made.cert) };
+}
+
+/**
+ * Three listeners share one handler:
+ *   http  127.0.0.1:port      for MCP clients on this Mac
+ *   https 127.0.0.1:port+1    for the connector on this Mac
+ *   https <address>:port+1    for other computers. Off until the user turns it on. Never 0.0.0.0.
+ * Everything except pairing needs an agent token. Pairing needs a live one-time code.
+ */
+export class AgentServer extends EventEmitter {
+  #servers = new Map(); #live = new Map(); #pairHits = [];
+  constructor({ registry, tasks, activity, broker, driver, redactor, dir, connectorFile, port = 7810 }) {
+    super(); Object.assign(this, { registry, tasks, activity, broker, driver, redactor, dir, connectorFile, port });
+    registry.on('revoked', (a) => { for (const res of this.#live.get(a.id) ?? []) res.destroy(); });
+  }
+  async start() {
+    this.identity = await loadIdentity(path.join(this.dir, 'server-identity.json'));
+    for (let i = 0; i < 20; i++) {
+      try {
+        await this.#listen('http', '127.0.0.1', this.port);
+        await this.#listen('local', '127.0.0.1', this.port + 1);
+        return;
+      } catch (e) {
+        await this.#close('http'); await this.#close('local');
+        if (e.code !== 'EADDRINUSE') throw e;
+        this.port += 2;
+      }
+    }
+    throw new Error('No free port for the agent server.');
+  }
+  async setRemote(address) {
+    await this.#close('remote');
+    this.remote = null;
+    if (address) {
+      if (['0.0.0.0', '::', ''].includes(address)) throw new Error('Pick one network address.');
+      await this.#listen('remote', address, this.port + 1);
+      this.remote = address;
+    }
+    this.emit('change');
+  }
+  async stop() { for (const k of [...this.#servers.keys()]) await this.#close(k); }
+
+  #listen(key, host, port) {
+    const allowed = new Set([`${host.includes(':') ? `[${host}]` : host}:${port}`]);
+    if (host === '127.0.0.1') allowed.add(`localhost:${port}`);
+    const handler = (req, res) => this.#handle(req, res, allowed).catch(() => { if (!res.headersSent) this.#send(res, 500, { error: 'internal' }); else res.destroy(); });
+    const s = key === 'http' ? http.createServer(handler) : https.createServer({ key: this.identity.key, cert: this.identity.cert, minVersion: 'TLSv1.2' }, handler);
+    s.maxHeadersCount = 50; s.headersTimeout = 10_000; s.requestTimeout = 20_000; s.maxConnections = 200;
+    return new Promise((resolve, reject) => {
+      s.once('error', reject);
+      s.listen(port, host, () => { s.off('error', reject); s.on('error', () => {}); this.#servers.set(key, s); resolve(); });
+    });
+  }
+  #close(key) {
+    const s = this.#servers.get(key);
+    if (!s) return Promise.resolve();
+    this.#servers.delete(key);
+    return new Promise((r) => { s.close(() => r()); s.closeAllConnections(); });
+  }
+
+  #send(res, status, obj, headers = {}) {
+    res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers });
+    res.end(JSON.stringify(obj));
+  }
+  async #body(req, max) {
+    const parts = []; let n = 0;
+    for await (const c of req) { n += c.length; if (n > max) throw Object.assign(new Error('too large'), { status: 413 }); parts.push(c); }
+    return JSON.parse(Buffer.concat(parts).toString('utf8') || 'null');
+  }
+  #pairAllowed() {
+    const now = Date.now();
+    this.#pairHits = this.#pairHits.filter((t) => now - t < 60_000);
+    return this.#pairHits.length < 30 && this.#pairHits.push(now);
+  }
+
+  async #handle(req, res, allowed) {
+    // A web page (including one using DNS rebinding) always sends one of these; agents never do.
+    if (!allowed.has(String(req.headers.host).toLowerCase())) return this.#send(res, 421, { error: 'wrong_host' });
+    if (req.headers.origin !== undefined || req.headers['sec-fetch-site'] !== undefined || req.headers.referer !== undefined) return this.#send(res, 403, { error: 'browser_requests_refused' });
+
+    const url = req.url.split('?')[0];
+    const addr = req.socket.remoteAddress ?? '';
+    if (url === '/pair' && req.method === 'POST') {
+      if (!this.#pairAllowed()) return this.#send(res, 429, { error: 'slow_down' });
+      let body; try { body = await this.#body(req, 4096); } catch { return this.#send(res, 400, { error: 'bad_request' }); }
+      try {
+        const { token, agent } = this.registry.redeem(body?.code ?? '', { addr });
+        return this.#send(res, 200, { token, id: agent.id, name: agent.name });
+      } catch (e) { return this.#send(res, 403, { error: e.code ?? 'bad_code', message: e.message }); }
+    }
+    if (url === '/connector' && req.method === 'GET' && req.headers['x-pair-code']) {
+      if (!this.#pairAllowed()) return this.#send(res, 429, { error: 'slow_down' });
+      try { this.registry.checkCode(req.headers['x-pair-code']); } catch (e) { return this.#send(res, 403, { error: e.code }); }
+      res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' });
+      return res.end(fs.readFileSync(this.connectorFile));
+    }
+
+    const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
+    const agent = token && this.registry.authenticate(token, addr);
+    if (!agent) return this.#send(res, 401, { error: 'unauthorized' }, { 'www-authenticate': 'Bearer' });
+    if (url !== '/mcp') return this.#send(res, 404, { error: 'not_found' });
+    if (req.method !== 'POST') return this.#send(res, 405, { error: 'method_not_allowed' }, { allow: 'POST' });
+
+    let body;
+    try { body = await this.#body(req, MAX_BODY); } catch (e) { return this.#send(res, e.status ?? 400, { error: 'bad_request' }); }
+    if (!this.registry.get(agent.id)) return this.#send(res, 401, { error: 'unauthorized' }); // revoked while uploading
+
+    const live = this.#live.get(agent.id) ?? new Set();
+    this.#live.set(agent.id, live); live.add(res);
+    const gone = new AbortController();
+    const mcp = buildMcpServer({ agent, gone: gone.signal, ...this });
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    res.on('close', () => { live.delete(res); if (!res.writableFinished) gone.abort(); transport.close(); mcp.close(); });
+    await mcp.connect(transport);
+    await transport.handleRequest(req, res, body);
+  }
+}
