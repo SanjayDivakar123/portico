@@ -1,0 +1,205 @@
+import { html, render, useState, useEffect, useRef } from '/lib/preact.js';
+import { Icon, Fav, host, call, quiet } from './icons.js';
+
+let drag = null;
+const ago = (t) => { const s = (Date.now() - t) / 1000; return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : new Date(t).toLocaleDateString(); };
+const at = (r) => `left:${r.x}px;top:${r.y}px;width:${r.width}px;height:${r.height}px`;
+
+function Tab({ t, s }) {
+  const [over, setOver] = useState(false);
+  const busy = s.activity.some((a) => a.tabId === t.id);
+  const drop = (e) => { e.preventDefault(); e.stopPropagation(); setOver(false); if (drag && drag !== t.id) quiet('move', drag, { pinned: t.pinned, before: t.id }); };
+  return html`<div class=${`tab ${t.id === s.active && s.ui.view === 'page' ? 'on' : ''} ${t.live ? '' : 'sleep'} ${busy ? 'busy' : ''} ${over ? 'over' : ''}`} role="button" tabindex="0" title=${t.title || t.url} draggable="true"
+    onClick=${() => quiet('activate', t.id)} onKeyDown=${(e) => e.key === 'Enter' && quiet('activate', t.id)} onContextMenu=${() => quiet('tabMenu', t.id)} onAuxClick=${(e) => e.button === 1 && quiet('close', t.id)}
+    onDragStart=${() => { drag = t.id; }} onDragOver=${(e) => { e.preventDefault(); setOver(true); }} onDragLeave=${() => setOver(false)} onDrop=${drop}>
+    ${t.loading ? html`<i class="spin" />` : html`<${Fav} t=${t} />`}<span class="t">${t.title || host(t.url)}</span>
+    ${t.muted ? html`<${Icon} n="mute" s="14" />` : t.audible ? html`<${Icon} n="sound" s="14" />` : null}${t.ownerName ? html`<span class="own" title=${`Opened by ${t.ownerName}`}>${t.ownerName}</span>` : null}
+    <button class="ib c" aria-label="Close tab" onClick=${(e) => { e.stopPropagation(); quiet('close', t.id); }}><${Icon} n="x" s="13" /></button></div>`;
+}
+function TabList({ tabs, s, pinned }) {
+  const [over, setOver] = useState(false), done = new Set();
+  const rows = tabs.map((t) => {
+    if (done.has(t.id)) return null;
+    const sp = s.splits.find((x) => x.ids.includes(t.id));
+    if (!sp) return html`<${Tab} key=${t.id} t=${t} s=${s} />`;
+    const pair = sp.ids.map((i) => s.tabs.find((x) => x.id === i)); if (pair.some((p) => p.pinned !== pinned)) return html`<${Tab} key=${t.id} t=${t} s=${s} />`;
+    sp.ids.forEach((i) => done.add(i));
+    return html`<div class="pair" key=${sp.ids.join()}>${pair.map((p) => html`<${Tab} key=${p.id} t=${p} s=${s} />`)}</div>`;
+  });
+  return html`<div class=${`drop ${over ? 'over' : ''}`} onDragOver=${(e) => { e.preventDefault(); if (e.target === e.currentTarget) setOver(true); }} onDragLeave=${() => setOver(false)} onDrop=${() => { setOver(false); if (drag) quiet('move', drag, { pinned }); }}>${rows}</div>`;
+}
+function useDrag(fn) { return { onPointerDown: (e) => { e.currentTarget.setPointerCapture(e.pointerId); }, onPointerMove: (e) => { if (e.currentTarget.hasPointerCapture(e.pointerId)) fn(e.clientX); } }; }
+
+function Sidebar({ s }) {
+  const mine = s.tabs.filter((t) => t.spaceId === s.spaceId), pinned = mine.filter((t) => t.pinned), today = mine.filter((t) => !t.pinned), a = s.tabs.find((t) => t.id === s.active);
+  const space = s.spaces.find((x) => x.id === s.spaceId), size = useDrag((x) => quiet('sidebar', x)), dl = s.downloads[0];
+  return html`<aside class="side" style=${`width:${s.ui.sidebar}px`}>
+    <div class="top"><button class="ib" aria-label="Hide sidebar" title="Hide sidebar (⌘S)" onClick=${() => quiet('toggleSidebar')}><${Icon} n="sidebar" /></button><span class="sp" />
+      <button class="ib" aria-label="Back" disabled=${!s.nav.back} onClick=${() => quiet('nav', 'back')}><${Icon} n="back" /></button><button class="ib" aria-label="Forward" disabled=${!s.nav.forward} onClick=${() => quiet('nav', 'forward')}><${Icon} n="forward" /></button>
+      <button class="ib" aria-label=${a?.loading ? 'Stop loading' : 'Reload'} disabled=${!a} onClick=${() => quiet('nav', a.loading ? 'stop' : 'reload')}><${Icon} n=${a?.loading ? 'x' : 'reload'} /></button></div>
+    <div class="addr"><button class=${`u ${a ? '' : 'none'}`} title=${a?.url ?? ''} onClick=${() => quiet('command', true)}>${a ? host(a.url) : 'Search or enter address'}</button>
+      ${a && /^http:\/\/(?!localhost|127\.|\[::1\])/.test(a.url) ? html`<span class="mute" title="This page is not encrypted" style="padding-right:5px"><${Icon} n="alert" s="14" /></span>` : null}
+      ${a && s.vault.exists ? html`<button class="ib" title="Fill password or card (⇧⌘L)" aria-label="Fill password or card" style=${s.vault.here ? 'color:var(--accent)' : ''} onClick=${() => quiet('fillMine')}><${Icon} n="key" s="15" /></button>` : null}</div>
+    <div class="lists">
+      <div class="name"><button onClick=${() => quiet('spaceDialog', space.id)}>${space.name}</button></div>
+      <${TabList} tabs=${pinned} s=${s} pinned=${true} />
+      <div class="rule"><span>Today</span>${today.length > 1 ? html`<button onClick=${() => quiet('clearToday')}>Clear</button>` : null}</div>
+      <button class="new" onClick=${() => quiet('command')}><${Icon} n="plus" />New Tab</button>
+      <${TabList} tabs=${today} s=${s} pinned=${false} />
+    </div>
+    <div class="foot">
+      ${dl ? html`<div class="dl"><${Icon} n="down" s="15" /><button class="t" title=${dl.name} onClick=${() => quiet('showDownload', dl.id)}>${dl.name}</button><span class="mute">${dl.state === 'going' ? `${dl.pct}%` : dl.state === 'done' ? '' : 'Failed'}</span><button class="ib" style="width:22px;height:22px" aria-label="Dismiss" onClick=${() => quiet('clearDownloads')}><${Icon} n="x" s="13" /></button></div>` : null}
+      <div class="row"><button class="ib" aria-label="Agents, passwords and settings" title="Settings (⌘,)" aria-pressed=${s.ui.view !== 'page'} onClick=${() => quiet('view', s.ui.view === 'page' ? 'agents' : 'page')}><${Icon} n="gear" /></button>
+        <div class="dots">${s.spaces.map((x) => html`<button key=${x.id} class=${`dot ${x.id === s.spaceId ? 'on' : ''}`} data-color=${x.color} title=${x.name} aria-label=${x.name} onClick=${() => quiet('setSpace', x.id)} onContextMenu=${() => quiet('spaceMenu', x.id)}><i /></button>`)}<button class="ib" style="width:24px" aria-label="New space" title="New space" onClick=${() => quiet('spaceDialog')}><${Icon} n="plus" s="14" /></button></div>
+        <button class="ib" aria-label="Tasks" title="Tasks (⌘J)" aria-pressed=${s.ui.panel} onClick=${() => quiet('panel')}><${Icon} n="tasks" /></button></div></div>
+    <div class="grip" style="right:-4px" ...${size} /></aside>`;
+}
+
+function Strips({ s }) {
+  const { box } = s.rects, out = []; const place = (i) => `left:${box.x}px;width:${box.width}px;top:${8 + i * 44}px`;
+  const act = s.activity;
+  if (act.length) {
+    const one = act.length === 1 ? act[0] : null, tab = one && s.tabs.find((t) => t.id === one.tabId), shown = tab && s.rects.panes[tab.id] && s.ui.view === 'page';
+    out.push(html`<div class="strip act" role="status" key="act" style=${place(out.length)}><i class="pulse" /><span class="g"><b>${one ? one.name : `${act.length} agents`}</b>${one ? `  ${one.label}${tab ? ` · ${shown ? 'this tab' : tab.title || host(tab.url)}` : ''}` : ' are working'}</span>
+      ${tab && !shown ? html`<button class="btn" onClick=${() => quiet('watch', tab.id)}>Watch</button>` : null}<button class="btn stop" title="Stop (⌘.)" onClick=${() => quiet('stop', one?.agentId)}>Stop</button></div>`);
+  }
+  if (s.saveOffer) out.push(html`<div class="strip" key="save" style=${place(out.length)}><${Icon} n="key" /><span class="g">Save the password for <b>${s.saveOffer.username || host(s.saveOffer.site)}</b> on ${host(s.saveOffer.site)}?</span><button class="btn" onClick=${() => quiet('saveOffer', false)}>Not Now</button><button class="btn main" onClick=${() => quiet('saveOffer', true)}>${s.saveOffer.locked ? 'Unlock' : 'Save'}</button></div>`);
+  if (s.find) out.push(html`<${Find} key="find" s=${s} style=${place(out.length)} />`);
+  return out;
+}
+function Find({ s, style }) {
+  const ref = useRef(); useEffect(() => { const f = () => { ref.current?.focus(); ref.current?.select(); }; f(); return window.portico.on('focus-find', f); }, []);
+  const go = (fwd) => quiet('find', ref.current.value, { findNext: false, forward: fwd });
+  return html`<div class="strip" style=${style}><${Icon} n="search" /><input class="field" ref=${ref} placeholder="Find in page" aria-label="Find in page" onInput=${(e) => quiet('find', e.target.value, { findNext: true })} onKeyDown=${(e) => { if (e.key === 'Enter') go(!e.shiftKey); if (e.key === 'Escape') quiet('find', null); }} />
+    <span class="mute g">${s.find.text ? (s.find.of ? `${s.find.at} of ${s.find.of}` : 'Not found') : ''}</span><button class="ib" aria-label="Previous match" onClick=${() => go(false)}><${Icon} n="up" /></button><button class="ib" aria-label="Next match" onClick=${() => go(true)}><${Icon} n="dn" /></button><button class="ib" aria-label="Close find" onClick=${() => quiet('find', null)}><${Icon} n="x" /></button></div>`;
+}
+
+const STATUS = { queued: ['Waiting for agent', 'mute'], running: ['Working', ''], done: ['Done', 'ok'], failed: ['Failed', 'err'], stopped: ['Stopped', 'mute'] };
+function Panel({ s }) {
+  const [text, setText] = useState(''), [who, setWho] = useState(''), [att, setAtt] = useState(true), [err, setErr] = useState(''); const ref = useRef();
+  useEffect(() => { const f = () => ref.current?.focus(); f(); return window.portico.on('focus-task', f); }, []);
+  const agent = s.agents.find((a) => a.id === who) ?? s.agents[0], tab = s.ui.view === 'page' ? s.tabs.find((t) => t.id === s.active) : null;
+  const send = () => { if (!text.trim() || !agent) return; call('sendTask', agent.id, text, att && !!tab).then(() => { setText(''); setErr(''); }, (e) => setErr(e.message)); };
+  return html`<section class="panel"><header><span>Tasks</span><button class="ib" aria-label="Close tasks" onClick=${() => quiet('panel', false)}><${Icon} n="x" /></button></header>
+    ${s.agents.length ? html`<div class="compose"><textarea ref=${ref} class="field" aria-label="Task" placeholder=${`What should ${agent.name} do?`} value=${text} onInput=${(e) => setText(e.target.value)} onKeyDown=${(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } }} />
+      ${tab ? html`<label class="att"><input type="checkbox" checked=${att} onChange=${(e) => setAtt(e.target.checked)} /><span>Share this tab: ${tab.title || host(tab.url)}</span></label>` : null}
+      <div class="row"><select aria-label="Agent" value=${agent.id} onChange=${(e) => setWho(e.target.value)}>${s.agents.map((a) => html`<option value=${a.id}>${a.name}</option>`)}</select><button class="go" aria-label="Send task" disabled=${!text.trim()} onClick=${send}><${Icon} n="send" /></button></div>${err ? html`<p class="err">${err}</p>` : null}</div>
+    <div class="tasks">${s.tasks.length ? s.tasks.map((t) => { const a = s.agents.find((x) => x.id === t.agentId), [label, tone] = STATUS[t.status], p = t.progress.at(-1), late = t.status === 'queued' && Date.now() - t.created > 20_000;
+      return html`<article class="task" key=${t.id}><div class="h"><b>${a?.name ?? 'Removed agent'}</b>${ago(t.created)}<span class="s" style=${tone === 'ok' ? 'color:var(--ok)' : tone === 'err' ? 'color:var(--stop)' : ''}>${t.status === 'running' ? html`<i class="spin" style="width:11px;height:11px" />` : null}${label}</span></div>
+        <div class="q">${t.text}</div>${t.tab ? html`<div class="p"><${Icon} n="link" s="12" /><span>${t.tab.title || host(t.tab.url)}</span></div>` : null}
+        ${p && t.status === 'running' ? html`<div class="p">${p.text}</div>` : null}${late ? html`<div class="p">${a?.name ?? 'The agent'} has not picked this up. Check that it is running and listening.</div>` : null}${t.result ? html`<div class="res">${t.result}</div>` : null}
+        <div class="x">${['queued', 'running'].includes(t.status) ? html`<button class="btn danger" onClick=${() => quiet('stopTask', t.id)}>${t.status === 'queued' ? 'Cancel' : 'Stop'}</button>` : html`${t.result ? html`<button class="btn" onClick=${() => quiet('copyText', t.result)}>Copy</button>` : null}<button class="btn" onClick=${() => { setText(t.text); ref.current?.focus(); }}>Use Again</button><button class="btn" onClick=${() => quiet('removeTask', t.id)}>Remove</button>`}</div></article>`; })
+      : html`<div class="empty" style="height:auto;padding-top:60px"><p>Tasks and their results appear here.</p></div>`}</div>`
+    : html`<div class="empty"><h1>No agents yet</h1><p>Pair an agent, on this Mac or another computer, and you can hand it work from here.</p><button class="btn main" onClick=${() => quiet('view', 'agents')}>Pair an Agent</button></div>`}</section>`;
+}
+
+// ---------- settings
+const Seg = ({ value, options, onPick, disabled, label }) => html`<div class="seg" role="group" aria-label=${label}>${options.map(([v, l, off]) => html`<button aria-pressed=${value === v} disabled=${disabled || off} onClick=${() => onPick(v)}>${l}</button>`)}</div>`;
+const LEVELS = [['off', 'Off'], ['ask', 'Ask every time'], ['allow', 'Allow']], RANK = { off: 0, ask: 1, allow: 2 };
+
+function AgentCard({ a, s }) {
+  const [err, setErr] = useState(''), [sure, setSure] = useState(false); const set = (kind, field, v) => call('grant', a.id, kind, field, v).then(() => setErr(''), (e) => setErr(e.message));
+  const locked = !s.vault.unlocked, g = a.grant;
+  const kinds = [['passwords', 'Passwords', 'Fill into pages', 'Only on the site each password was saved for. The agent does not see the password.'], ['cards', 'Cards', 'Fill into pages', 'A new site always asks you first, even with Allow. The agent does not see the number.']];
+  return html`<div class="agent"><div class="hd"><${Icon} n="agent" /><div><div class="n">${a.name}</div><small class="mute">${a.paused ? 'Stopped' : a.busy ? 'Working now' : `Last seen ${ago(a.lastSeen)}`}${a.lastAddr && !/127\.0\.0\.1/.test(a.lastAddr) ? ` from ${a.lastAddr.replace('::ffff:', '')}` : ' on this Mac'}</small></div><span class="sp" />
+      ${a.paused ? html`<button class="btn" onClick=${() => quiet('resume', a.id)}>Resume</button>` : html`<button class="btn" onClick=${() => quiet('stop', a.id)}>Stop</button>`}
+      ${sure ? html`<button class="btn danger" onClick=${() => quiet('revoke', a.id)}>Remove Now</button><button class="btn" onClick=${() => setSure(false)}>Keep</button>` : html`<button class="btn danger" onClick=${() => setSure(true)}>Remove</button>`}</div>
+    <div class="r"><div class="l">Tabs<small>${a.tabs === 'all' ? 'It can read and use every open tab.' : 'It can use tabs it opens and tabs you share in a task.'}</small></div><${Seg} label="Tabs" value=${a.tabs} options=${[['own', 'Its own'], ['all', 'All tabs']]} onPick=${(v) => quiet('tabsAccess', a.id, v)} /></div>
+    ${!s.vault.exists ? html`<div class="r"><div class="l">Passwords and cards<small>Off. Set up the vault to save some and share them.</small></div><button class="btn" onClick=${() => quiet('view', 'vault')}>Set Up Vault</button></div>`
+    : locked ? html`<div class="r"><div class="l">Passwords and cards<small>${a.hint.passwords === 'off' && a.hint.cards === 'off' ? 'Off.' : `Passwords: ${LEVELS[RANK[a.hint.passwords]][1]}. Cards: ${LEVELS[RANK[a.hint.cards]][1]}.`} Unlock the vault to change this.</small></div><button class="btn" onClick=${() => quiet('view', 'vault')}>Unlock</button></div>`
+    : kinds.map(([k, title, , note]) => html`<div class="r"><div class="l">${title}<small>${note}</small></div><${Seg} label=${title} value=${g[k].access} options=${LEVELS} onPick=${(v) => set(k, 'access', v)} /></div>
+      ${g[k].access !== 'off' ? html`<div class="r sub"><div class="l">See the actual ${k === 'cards' ? 'card details' : 'password'}<small>The value is sent to the agent and its AI provider. Leave this off unless you need it.</small></div><${Seg} label=${`Reveal ${title}`} value=${RANK[g[k].reveal] > RANK[g[k].access] ? g[k].access : g[k].reveal} options=${LEVELS.map(([v, l]) => [v, l, RANK[v] > RANK[g[k].access]])} onPick=${(v) => set(k, 'reveal', v)} /></div>` : null}`)}
+    ${err ? html`<div class="r err">${err}</div>` : null}</div>`;
+}
+function Pair({ s, close }) {
+  const [name, setName] = useState(''), [where, setWhere] = useState('here'), [nets, setNets] = useState([]), [addr, setAddr] = useState(''), [p, setP] = useState(null), [err, setErr] = useState(''), [, tick] = useState(0), [copied, setCopied] = useState(false);
+  const had = useRef(new Set(s.agents.map((a) => a.id))); const added = s.agents.find((a) => !had.current.has(a.id));
+  useEffect(() => { call('addresses').then((n) => { setNets(n); setAddr(s.remote.address ?? n[0]?.address ?? ''); }); const t = setInterval(() => tick((x) => x + 1), 1000); return () => { clearInterval(t); quiet('cancelPair'); }; }, []);
+  const make = async () => { setErr(''); try { if (where === 'there' && s.remote.address !== addr) await call('setRemote', addr); setP(await call('pair', { name, address: where === 'there' ? addr : null })); setCopied(false); } catch (e) { setErr(e.message); } };
+  const left = p ? Math.max(0, Math.ceil((p.expires - Date.now()) / 1000)) : 0;
+  if (added) return html`<div class="form"><div class="acts"><span style="color:var(--ok)"><${Icon} n="check" /></span><b>${added.name} is paired.</b><span class="sp" /><button class="btn main" onClick=${close}>Done</button></div><p class="mute">It can open its own tabs and take tasks. It has no access to passwords or cards until you turn that on below.</p></div>`;
+  if (p) return html`<div class="form"><b>${where === 'here' ? 'Run this in Terminal on this Mac' : 'Run this in a terminal on the other computer'}</b><div class="cmd">${p.command}</div>
+    <div class="acts"><button class="btn main" onClick=${() => { quiet('copyText', p.command); setCopied(true); }}>${copied ? 'Copied' : 'Copy Command'}</button>${left ? html`<span class="mute">Works once. Expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}</span>` : html`<span class="err">Expired.</span><button class="btn" onClick=${make}>New Code</button>`}<span class="sp" /><button class="btn" onClick=${close}>Cancel</button></div>
+    <p class="mute">Needs Node 18 or newer there. The command shows the next step for Claude Code, OpenClaw and other MCP apps.</p></div>`;
+  return html`<form class="form" onSubmit=${(e) => { e.preventDefault(); make(); }}><label>Name<input class="field" autofocus value=${name} maxlength="40" placeholder="Claude on my laptop" onInput=${(e) => setName(e.target.value)} /></label>
+    <div><${Seg} label="Where the agent runs" value=${where} options=${[['here', 'On this Mac'], ['there', 'On another computer', !nets.length]]} onPick=${setWhere} /></div>
+    ${where === 'there' ? html`<label>Reach this Mac through<select class="field" value=${addr} onChange=${(e) => setAddr(e.target.value)}>${nets.map((n) => html`<option value=${n.address}>${n.label} (${n.address})</option>`)}</select></label><p class="mute">Both computers must be on that network. This opens an encrypted port on that address only, and only paired agents can use it.</p>` : null}
+    ${err ? html`<p class="err">${err}</p>` : null}<div class="acts"><button class="btn main" disabled=${!name.trim()}>Create Code</button><button type="button" class="btn" onClick=${close}>Cancel</button></div></form>`;
+}
+function Agents({ s }) {
+  const [pair, setPair] = useState(false);
+  return html`<div><h1>Agents</h1><p class="lead">AI agents you have paired with this browser. You decide what each one can use. An agent cannot open this page or change these choices.</p>
+    ${pair ? html`<${Pair} s=${s} close=${() => setPair(false)} />` : html`<div class="acts" style="margin-bottom:18px"><button class="btn main" onClick=${() => setPair(true)}><${Icon} n="plus" s="14" />Pair an Agent</button></div>`}
+    ${s.agents.map((a) => html`<${AgentCard} key=${a.id} a=${a} s=${s} />`)}
+    <h2>Other computers</h2><div class="opt" style="border:0;padding-top:0"><div class="l">${s.remote.address ? `Listening on ${s.remote.address}` : 'Off'}<small>${s.remote.address ? 'Encrypted. Paired agents only.' : 'Turned on when you pair an agent on another computer.'}</small>${s.remote.error ? html`<small class="err">${s.remote.error}</small>` : null}</div>${s.remote.address ? html`<button class="btn" onClick=${() => quiet('setRemote', null)}>Turn Off</button>` : null}</div></div>`;
+}
+function Pass({ s }) {
+  const [a, setA] = useState(''), [b, setB] = useState(''), [err, setErr] = useState(''), [wait, setWait] = useState(false); const make = !s.vault.exists;
+  const go = (e) => { e.preventDefault(); if (make && a !== b) return setErr('The two entries are different.'); setWait(true); call(make ? 'vaultCreate' : 'vaultUnlock', a).catch((x) => setErr(x.message)).finally(() => setWait(false)); };
+  return html`<form class="form" style="max-width:420px" onSubmit=${go}><label>${make ? 'New vault passphrase' : 'Vault passphrase'}<input class="field" type="password" autofocus value=${a} onInput=${(e) => { setA(e.target.value); setErr(''); }} /></label>
+    ${make ? html`<label>Repeat it<input class="field" type="password" value=${b} onInput=${(e) => { setB(e.target.value); setErr(''); }} /></label><p class="mute">At least 10 characters. It cannot be recovered: if you forget it, the vault cannot be opened.</p>` : null}
+    ${err ? html`<p class="err">${err}</p>` : null}<div class="acts"><button class="btn main" disabled=${!a || wait}>${make ? 'Create Vault' : 'Unlock'}</button></div></form>`;
+}
+function ItemForm({ kind, item, done }) {
+  const [v, setV] = useState(item ?? {}), [err, setErr] = useState(''); const f = (k, l, more = {}) => html`<label>${l}<input class="field" value=${v[k] ?? ''} onInput=${(e) => setV({ ...v, [k]: e.target.value })} ...${more} /></label>`;
+  const save = (e) => { e.preventDefault(); call(kind === 'card' ? 'saveCard' : 'saveLogin', v).then(done, (x) => setErr(x.message)); };
+  return html`<form class="form" onSubmit=${save}>${kind === 'login' ? html`<div class="two">${f('origin', 'Website', { placeholder: 'https://example.com', autofocus: true })}${f('title', 'Name (optional)')}</div><div class="two">${f('username', 'Username or email')}${f('password', 'Password', { type: 'password', placeholder: item ? 'Unchanged' : '' })}</div>`
+    : html`<div class="two">${f('number', 'Card number', { inputmode: 'numeric', placeholder: item ? `Ends in ${item.last4}` : '', autofocus: true })}${f('holder', 'Name on card')}</div><div class="two">${f('exp', 'Expiry', { placeholder: 'MM/YY' })}${f('cvc', 'Security code (optional)', { type: 'password', placeholder: item?.hasCvc ? 'Unchanged' : '' })}</div>${f('label', 'Label (optional)')}`}
+    ${err ? html`<p class="err">${err}</p>` : null}<div class="acts"><button class="btn main">Save</button><button type="button" class="btn" onClick=${done}>Cancel</button></div></form>`;
+}
+function VaultView({ s }) {
+  const [items, setItems] = useState(null), [edit, setEdit] = useState(null), [shown, setShown] = useState({}), [note, setNote] = useState(''), [q, setQ] = useState(''), [chg, setChg] = useState(null);
+  const load = () => call('vaultItems').then(setItems, () => setItems(null));
+  useEffect(() => { setShown({}); setEdit(null); if (s.vault.unlocked) load(); else setItems(null); }, [s.vault.unlocked]);
+  useEffect(() => { if (note) { const t = setTimeout(() => setNote(''), 5000); return () => clearTimeout(t); } }, [note]);
+  if (!s.vault.unlocked || !items) return html`<div><h1>Passwords and Cards</h1><p class="lead">${s.vault.exists ? 'The vault is locked. Agents cannot use anything in it until you unlock it.' : 'Save passwords and cards in a vault that is encrypted on this Mac. Agents get none of it unless you allow it, per agent.'}</p><${Pass} s=${s} /></div>`;
+  const done = () => { setEdit(null); load(); }, peek = (k, i, f) => (shown[i] ? setShown({ ...shown, [i]: null }) : call('reveal', k, i, f).then((v) => setShown({ ...shown, [i]: v })));
+  const row = (k, i, title, sub, f) => (edit?.id === i.id ? html`<div style="padding:12px 12px 0"><${ItemForm} kind=${k} item=${i} done=${done} /></div>` : html`<div class="item" key=${i.id}><span class="mute"><${Icon} n=${k === 'card' ? 'card' : 'key'} /></span><div class="l"><div>${title}</div><div>${shown[i.id] ? html`<code>${shown[i.id]}</code>` : html`<small>${sub}</small>`}</div></div>
+    <button class="btn" onClick=${() => peek(k, i.id, f)}>${shown[i.id] ? 'Hide' : 'Show'}</button><button class="btn" onClick=${() => { quiet('copy', k, i.id, f); setNote('Copied. The clipboard clears in 30 seconds.'); }}>Copy</button><button class="btn" onClick=${() => setEdit({ k, id: i.id })}>Edit</button><button class="btn danger" onClick=${() => { if (edit?.del === i.id) call('removeItem', k, i.id).then(done); else setEdit({ del: i.id }); }}>${edit?.del === i.id ? 'Really Delete?' : 'Delete'}</button></div>`);
+  const logins = items.logins.filter((l) => `${l.title} ${l.origin} ${l.username}`.toLowerCase().includes(q.toLowerCase()));
+  return html`<div><h1>Passwords and Cards</h1><p class="lead">Encrypted on this Mac. Who can use them is set per agent under Agents.</p>
+    <div class="acts"><button class="btn" onClick=${() => quiet('vaultLock')}><${Icon} n="lock" s="14" />Lock Now</button><button class="btn" onClick=${() => setChg(chg ? null : { a: '', b: '' })}>Change Passphrase</button><span class="mute" role="status">${note}</span></div>
+    ${chg ? html`<form class="form" style="margin-top:12px" onSubmit=${(e) => { e.preventDefault(); call('vaultPass', chg.a, chg.b).then(() => { setChg(null); setNote('Passphrase changed.'); }, (x) => setChg({ ...chg, err: x.message })); }}><div class="two"><label>Current passphrase<input type="password" class="field" value=${chg.a} onInput=${(e) => setChg({ ...chg, a: e.target.value })} /></label><label>New passphrase<input type="password" class="field" value=${chg.b} onInput=${(e) => setChg({ ...chg, b: e.target.value })} /></label></div>${chg.err ? html`<p class="err">${chg.err}</p>` : null}<div class="acts"><button class="btn main">Change</button></div></form>` : null}
+    <h2>Passwords<span class="sp" />${items.logins.length > 6 ? html`<input class="field" style="width:170px;height:28px;font-weight:400" placeholder="Search" value=${q} onInput=${(e) => setQ(e.target.value)} />` : null}<button class="btn" onClick=${() => call('importCsv').then((r) => { if (r) { setNote(`${r.added} added, ${r.skipped} skipped. Delete the CSV file: it is not encrypted.`); load(); } }, (e) => setNote(e.message))}>Import CSV</button><button class="btn" onClick=${() => setEdit({ k: 'login', add: true })}>Add</button></h2>
+    ${edit?.add && edit.k === 'login' ? html`<${ItemForm} kind="login" done=${done} />` : null}${logins.length ? html`<div class="list">${logins.map((l) => row('login', l, l.title, `${l.username ? `${l.username} · ` : ''}${host(l.origin)}`, 'password'))}</div>` : html`<p class="mute">${q ? 'Nothing matches.' : 'No saved passwords.'}</p>`}
+    <h2>Cards<span class="sp" /><button class="btn" onClick=${() => setEdit({ k: 'card', add: true })}>Add</button></h2>
+    ${edit?.add && edit.k === 'card' ? html`<${ItemForm} kind="card" done=${done} />` : null}${items.cards.length ? html`<div class="list">${items.cards.map((c) => html`${row('card', c, c.label, `${c.brand} ending in ${c.last4} · ${c.exp}`, 'number')}${c.origins.length ? html`<div class="item" style="min-height:0;padding-top:4px;border:0"><small class="l">Agents with Allow can use it without asking on ${c.origins.map(host).join(', ')}.</small><button class="btn" onClick=${() => call('forgetSites', c.id).then(load)}>Forget Sites</button></div>` : null}`)}</div>` : html`<p class="mute">No saved cards.</p>`}</div>`;
+}
+function ActivityView() {
+  const [rows, setRows] = useState([]); useEffect(() => { const f = () => call('audit').then(setRows); f(); return window.portico.on('audit', f); }, []);
+  return html`<div><h1>Vault Activity</h1><p class="lead">Every time an agent used, or tried to use, a saved password or card. Values are never written here.</p>
+    ${rows.length ? html`<table><thead><tr><th>When</th><th>Agent</th><th>What</th><th>Site</th><th>Result</th></tr></thead><tbody>${rows.map((r) => html`<tr><td class="w">${new Date(r.t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</td><td>${r.agent}</td><td>${{ list: 'Listed', fill: 'Fill', reveal: 'Read value of' }[r.action] ?? r.action} ${r.item ?? (r.kind === 'card' ? 'cards' : 'passwords')}${r.field ? ` (${r.field})` : ''}</td><td>${host(r.site)}</td><td>${r.outcome}</td></tr>`)}</tbody></table>` : html`<p class="mute">Nothing yet.</p>`}</div>`;
+}
+function General({ s }) {
+  const [cleared, setCleared] = useState(false); const pick = (k, opts) => html`<select value=${s.settings[k]} onChange=${(e) => quiet('setting', k, e.target.value)}>${opts.map(([v, l]) => html`<option value=${v} selected=${String(v) === String(s.settings[k])}>${l}</option>`)}</select>`;
+  return html`<div><h1>General</h1><p class="lead">Portico ${s.version}. The name is a placeholder.</p>
+    <div class="opt"><div class="l">Search engine</div>${pick('search', s.searches)}</div>
+    <div class="opt"><div class="l">Close unused Today tabs<small>Pinned tabs stay.</small></div>${pick('archiveHours', [[12, 'After 12 hours'], [24, 'After 1 day'], [168, 'After 7 days'], [0, 'Never']])}</div>
+    <div class="opt"><div class="l">Lock the vault<small>It also locks when the screen locks, unless you choose “Only when I quit”.</small></div>${pick('lockMinutes', [[15, 'After 15 minutes away'], [60, 'After 1 hour away'], [240, 'After 4 hours away'], [0, 'Only when I quit']])}</div>
+    <div class="opt"><div class="l">History and closed tabs<small>Used for suggestions. Stored only on this Mac.</small></div><button class="btn" onClick=${() => call('clearHistory').then(() => setCleared(true))}>${cleared ? 'Cleared' : 'Clear'}</button></div></div>`;
+}
+const VIEWS = [['agents', 'Agents', 'agent', Agents], ['vault', 'Passwords and Cards', 'key', VaultView], ['activity', 'Vault Activity', 'history', ActivityView], ['general', 'General', 'gear', General]];
+function Settings({ s }) {
+  const V = VIEWS.find((v) => v[0] === s.ui.view)[3];
+  return html`<div class="set"><nav>${VIEWS.map(([k, l, i]) => html`<button aria-current=${k === s.ui.view} onClick=${() => quiet('view', k)}><${Icon} n=${i} />${l}</button>`)}<span class="sp" /><button onClick=${() => quiet('view', 'page')}><${Icon} n="back" />Back to Tabs</button></nav><div class="body"><${V} key=${s.ui.view} s=${s} /></div></div>`;
+}
+
+function Main({ s }) {
+  if (s.ui.view !== 'page') return html`<div class="pane" style=${at(s.rects.box)}><${Settings} s=${s} /></div>`;
+  const ids = Object.keys(s.rects.panes), split = ids.length > 1, sp = split && s.splits.find((x) => x.ids.includes(s.active));
+  const size = useDrag((x) => quiet('ratio', (x - s.rects.box.x) / s.rects.box.width));
+  return html`${ids.map((i) => { const t = s.tabs.find((x) => x.id === i), busy = s.activity.some((a) => a.tabId === i);
+    return html`<div key=${i} class=${`pane ${busy ? 'agent' : split && i === s.active ? 'focus' : ''}`} style=${at(s.rects.panes[i])}>${t?.error ? html`<div class="empty"><h1>${t.error.code ? `${host(t.error.url)} is not available` : 'This page stopped working'}</h1><p>${reason(t.error)}</p><button class="btn main" onClick=${() => { quiet('activate', i).then(() => quiet('nav', 'reload')); }}>Try Again</button></div>`
+      : t ? null : html`<div class="empty"><h1>${s.spaces.find((x) => x.id === s.spaceId).name}</h1><p>Nothing open here.</p><div class="keys"><span>New tab or search</span><kbd>⌘ T</kbd><span>Give an agent a task</span><kbd>⌘ J</kbd><span>Split view</span><kbd>⌃ ⇧ =</kbd><span>Reopen closed tab</span><kbd>⌘ ⇧ T</kbd></div></div>`}</div>`; })}
+    ${sp ? html`<div class="grip" key="grip" style=${`left:${s.rects.panes[sp.ids[1]].x - 8}px;top:${s.rects.box.y}px;height:${s.rects.box.height}px;bottom:auto`} ...${size} />` : null}`;
+}
+const reason = (e) => ({ '-105': 'The address could not be found. Check the spelling.', '-106': 'This Mac is offline.', '-102': 'The site refused the connection.', '-118': 'The site took too long to answer.' }[e.code] ?? (e.code <= -200 && e.code > -300 ? 'The site’s security certificate is not valid, so the page was blocked.' : e.code ? `The page could not be loaded (${e.desc}).` : 'Reload it to continue.'));
+
+function App() {
+  const [s, setS] = useState(null);
+  useEffect(() => { const off = window.portico.on('state', setS); call('state').then(setS); return off; }, []);
+  useEffect(() => { if (s) document.body.dataset.color = s.spaces.find((x) => x.id === s.spaceId).color; });
+  if (!s) return null;
+  return html`<div class=${s.full ? 'full' : ''}>${s.ui.hidden ? null : html`<${Sidebar} s=${s} />`}<${Main} s=${s} key=${s.ui.view === 'page'} /><${Strips} s=${s} />${s.ui.panel ? html`<${Panel} s=${s} />` : null}</div>`;
+}
+render(html`<${App} />`, document.getElementById('app'));

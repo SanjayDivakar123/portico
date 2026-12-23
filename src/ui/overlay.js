@@ -1,0 +1,53 @@
+import { html, render, useState, useEffect, useRef } from '/lib/preact.js';
+import { Icon, Fav, host, call, quiet } from './icons.js';
+
+function Bar({ s }) {
+  const o = s.overlay, [q, setQ] = useState(o.text ?? ''), [rows, setRows] = useState([]), [i, setI] = useState(0); const ref = useRef(), turn = useRef(0);
+  useEffect(() => { ref.current.focus(); ref.current.select(); }, []);
+  useEffect(() => { const n = ++turn.current; call('suggest', o.edit && q === o.text ? '' : q).then((r) => { if (n === turn.current) { setRows(r); setI(0); } }); }, [q]);
+  const pick = async (r) => { if (!r) return; quiet('choose', r, o.split && ['tab', 'url', 'search', 'history'].includes(r.kind) ? 'split' : o.edit ? 'edit' : 'new'); };
+  const key = async (e) => {
+    if (e.isComposing) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setI((i + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % Math.max(1, rows.length)); }
+    if (e.key === 'Escape') quiet('closeOverlay');
+    if (e.key === 'Enter') { e.preventDefault(); if (o.edit && q === o.text) return quiet('closeOverlay'); pick(i > 0 || !q.trim() ? rows[i] : (await call('suggest', q))[0]); } // never act on suggestions for older text
+  };
+  const icon = { search: 'search', url: 'globe', command: 'command', history: 'history' };
+  return html`<div class="veil" onMouseDown=${() => quiet('closeOverlay')} /><div class="box cb" role="dialog" aria-label="Command bar"><div class="q"><${Icon} n=${o.split ? 'split' : 'search'} s="18" /><input ref=${ref} value=${q} spellcheck=${false} aria-label="Search or enter address" placeholder=${o.split ? 'Open beside this tab' : 'Search, enter an address, or run a command'} onInput=${(e) => setQ(e.target.value)} onKeyDown=${key} /></div>
+    ${rows.length ? html`<ul role="listbox">${rows.map((r, n) => html`<li role="option" aria-selected=${n === i} onMouseMove=${() => n !== i && setI(n)} onClick=${() => pick(r)}>${r.kind === 'tab' ? html`<${Fav} t=${r} />` : html`<${Icon} n=${icon[r.kind]} />`}<span class="t">${r.title}</span><span class="s">${r.kind === 'tab' ? host(r.url) : r.sub ?? ''}</span>${r.kind === 'tab' ? html`<span class="k">Switch to Tab</span>` : null}</li>`)}</ul>` : null}</div>`;
+}
+function Unlock({ title, text, cancel, label = 'Unlock' }) {
+  const [p, setP] = useState(''), [err, setErr] = useState(''), [wait, setWait] = useState(false); const ref = useRef(); useEffect(() => ref.current.focus(), []);
+  const go = (e) => { e.preventDefault(); setWait(true); call('vaultUnlock', p).then(() => { if (cancel.after) cancel.after(); }, (x) => setErr(x.message)).finally(() => setWait(false)); };
+  return html`<form class="box ask" role="dialog" onSubmit=${go}><h1>${title}</h1><p>${text}</p><label class="f">Vault passphrase<input ref=${ref} type="password" class="field" value=${p} onInput=${(e) => { setP(e.target.value); setErr(''); }} /></label>${err ? html`<p class="err">${err}</p>` : null}<div class="acts"><button type="button" class="btn" onClick=${cancel.go}>Not Now</button><button class="btn main" disabled=${!p || wait}>${label}</button></div></form>`;
+}
+function Ask({ p }) {
+  const [ready, setReady] = useState(false), [rem, setRem] = useState(false); useEffect(() => { const t = setTimeout(() => setReady(true), 700); return () => clearTimeout(t); }, []); // so a click or key meant for the page cannot approve
+  const answer = (y) => quiet('answer', p.id, y, { remember: rem });
+  if (p.type === 'permission') return html`<div class="box ask" role="alertdialog"><h1>Allow ${host(p.site)} to ${p.what}?</h1><p>Your answer is kept until you quit.</p><div class="acts"><button class="btn" onClick=${() => answer(false)}>Don’t Allow</button><button class="btn main" disabled=${!ready} onClick=${() => answer(true)}>Allow</button></div></div>`;
+  if (p.type === 'unlock') return html`<${Unlock} title=${`${p.agentName} wants to use a saved ${p.kind === 'card' ? 'card' : 'password'}`} text="You gave it access, but the vault is locked. Unlock it to continue." cancel=${{ go: () => answer(false) }} />`;
+  const card = p.kind === 'card', reveal = p.type === 'reveal', what = { password: 'password', username: 'username', number: 'full card number', cvc: 'security code', exp: 'expiry date', holder: 'name on card' }[p.field];
+  return html`<div class="box ask" role="alertdialog"><h1>${reveal ? `Show ${p.agentName} your ${what}?` : `Let ${p.agentName} fill in your ${card ? 'card' : 'password'}?`}</h1>
+    <dl class="facts"><div><dt>${card ? 'Card' : 'Login'}</dt><dd>${p.item}${p.detail ? html`<span class="mute"> · ${p.detail}</span>` : null}</dd></div>${p.site ? html`<div><dt>Site</dt><dd>${p.site}</dd></div>` : null}</dl>
+    ${reveal ? html`<div class="note"><${Icon} n="alert" /><span>The value itself goes to the agent and its AI provider. You cannot take it back.</span></div>` : p.newSite ? html`<div class="note"><${Icon} n="alert" /><span>No agent has been cleared to use this card on this site. Check that the address is right.</span></div>` : html`<p>It fills the page directly. ${p.agentName} does not see the ${card ? 'number' : 'password'}.</p>`}
+    ${p.canRemember ? html`<label class="rem"><input type="checkbox" checked=${rem} onChange=${(e) => setRem(e.target.checked)} />Don’t ask again for this card on this site</label>` : null}
+    <div class="acts"><button class="btn" onClick=${() => answer(false)}>Don’t Allow</button><button class="btn main" disabled=${!ready} onClick=${() => answer(true)}>${reveal ? 'Show Once' : rem ? 'Fill and Remember' : 'Fill Once'}</button></div></div>`;
+}
+function Space({ s }) {
+  const old = s.spaces.find((x) => x.id === s.overlay.space), [name, setName] = useState(old?.name ?? ''), [color, setColor] = useState(old?.color ?? 'teal'), [own, setOwn] = useState(false); const ref = useRef(); useEffect(() => { ref.current.focus(); ref.current.select(); }, []);
+  const go = (e) => { e.preventDefault(); if (name.trim()) quiet(...(old ? ['editSpace', old.id, { name, color }] : ['addSpace', { name, color, own }])); };
+  return html`<div class="veil" onMouseDown=${() => quiet('closeOverlay')} /><form class="box ask" role="dialog" data-color=${color} onSubmit=${go} onKeyDown=${(e) => e.key === 'Escape' && quiet('closeOverlay')}><h1>${old ? 'Edit Space' : 'New Space'}</h1><label class="f">Name<input class="field" ref=${ref} value=${name} maxlength="40" onInput=${(e) => setName(e.target.value)} /></label>
+    <div class="sw" role="group" aria-label="Color">${['violet', 'blue', 'teal', 'green', 'amber', 'rose', 'slate'].map((c) => html`<button type="button" data-color=${c} aria-label=${c} aria-pressed=${c === color} onClick=${() => setColor(c)} />`)}</div>
+    ${old ? null : html`<label class="rem"><input type="checkbox" checked=${own} onChange=${(e) => setOwn(e.target.checked)} />Keep logins separate from other spaces</label>`}<div class="acts"><button type="button" class="btn" onClick=${() => quiet('closeOverlay')}>Cancel</button><button class="btn main" disabled=${!name.trim()}>${old ? 'Save' : 'Create'}</button></div></form>`;
+}
+function App() {
+  const [s, setS] = useState(null); useEffect(() => { const off = window.portico.on('state', setS); call('state').then(setS); return off; }, []);
+  useEffect(() => { if (s) document.body.dataset.color = s.spaces.find((x) => x.id === s.spaceId).color; });
+  if (!s) return null; const p = s.prompts[0], o = s.overlay;
+  if (p) return html`<div class="veil hard" /><${Ask} key=${p.id} p=${p} />`;
+  if (o.mode === 'command') return html`<${Bar} key=${o.n} s=${s} />`;
+  if (o.mode === 'space') return html`<${Space} key=${o.n} s=${s} />`;
+  if (o.mode === 'unlock') return html`<div class="veil hard" /><${Unlock} key=${o.n} title="Unlock the vault" text="Your passwords and cards are locked." cancel=${{ go: () => quiet('closeOverlay'), after: () => quiet('closeOverlay') }} />`;
+  return null;
+}
+render(html`<${App} />`, document.getElementById('app'));

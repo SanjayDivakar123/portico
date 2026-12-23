@@ -1,0 +1,335 @@
+import { app, BaseWindow, WebContentsView, session, ipcMain, protocol, net, Menu, dialog, clipboard, powerMonitor, shell as os, nativeTheme } from 'electron';
+import path from 'node:path';
+import fs from 'node:fs';
+import nodeOs from 'node:os';
+import { pathToFileURL } from 'node:url';
+import { Vault, parseCsv } from '../core/vault.js';
+import { AgentRegistry } from '../core/agents.js';
+import { Audit } from '../core/audit.js';
+import { Broker } from '../core/broker.js';
+import { Redactor } from '../core/redact.js';
+import { Tasks } from '../core/tasks.js';
+import { Activity } from '../core/activity.js';
+import { AgentServer } from '../core/server.js';
+import { id, webOrigin, originIsSecure } from '../core/util.js';
+import { Browser, Driver, SEARCH } from './browser.js';
+
+const ROOT = path.resolve(import.meta.dirname, '../..');
+const UI = 'portico-ui://app/';
+
+// A shipped copy must not be drivable from outside: these switches would bypass every permission.
+if (app.isPackaged && ['remote-debugging-port', 'remote-debugging-pipe', 'inspect', 'inspect-brk', 'remote-allow-origins', 'load-extension'].some((s) => app.commandLine.hasSwitch(s))) {
+  console.error('Debugging switches are not allowed.'); process.exit(1);
+}
+// The vault has its own passphrase, so the macOS keychain is never touched.
+app.commandLine.appendSwitch('use-mock-keychain');
+// Lets agents work in tabs while the window is covered by other apps.
+app.commandLine.appendSwitch('disable-features', 'MacWebContentsOcclusion');
+const profile = app.commandLine.getSwitchValue('profile-dir');
+if (profile) app.setPath('userData', path.resolve(profile));
+if (!app.requestSingleInstanceLock()) app.quit();
+protocol.registerSchemesAsPrivileged([{ scheme: 'portico-ui', privileges: { standard: true, secure: true } }]);
+
+let win, shellView, overlayView, browser, driver, vault, registry, audit, broker, tasks, activity, server, redactor;
+let overlay = { mode: null }, pagePrompts = [], saveOffer = null, find = null, remoteError = null, connectorPath, quitting = false;
+
+// Links from other apps, for example: open -a Portico https://example.com
+let ready = false; const waitingUrls = [];
+const openUrl = (u) => { if (!webOrigin(u)) return; if (!ready) return void waitingUrls.push(u); browser.create({ url: u }); win.show(); };
+
+const start = async () => {
+  const dir = app.getPath('userData');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); fs.chmodSync(dir, 0o700);
+
+  vault = new Vault(path.join(dir, 'vault.json'));
+  registry = new AgentRegistry(path.join(dir, 'agents.json'));
+  audit = new Audit(path.join(dir, 'vault-access.jsonl'));
+  redactor = new Redactor();
+  tasks = new Tasks(path.join(dir, 'tasks.json'));
+  activity = new Activity(registry);
+  broker = new Broker({ vault, registry, audit, redactor });
+
+  // ---- the browser's own pages, on a separate session that web pages never share
+  const ui = session.fromPartition('portico-ui');
+  const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
+  ui.protocol.handle('portico-ui', async (req) => {
+    const name = new URL(req.url).pathname;
+    const file = name === '/lib/preact.js' ? path.join(ROOT, 'node_modules/htm/preact/standalone.module.js') : path.join(ROOT, 'src/ui', path.basename(name));
+    if (!types[path.extname(file)] || !fs.existsSync(file)) return new Response('', { status: 404 });
+    return new Response(fs.readFileSync(file), { headers: { 'content-type': types[path.extname(file)], 'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" } });
+  });
+  ui.setPermissionRequestHandler((_w, _p, cb) => cb(false));
+  const uiPrefs = { session: ui, preload: path.join(ROOT, 'src/preload/ui.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false };
+
+  win = new BaseWindow({ width: 1320, height: 860, minWidth: 760, minHeight: 480, title: 'Portico', titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 19 }, backgroundColor: nativeTheme.shouldUseDarkColors ? '#1b201e' : '#dde5e0' });
+  shellView = new WebContentsView({ webPreferences: uiPrefs });
+  overlayView = new WebContentsView({ webPreferences: { ...uiPrefs, transparent: true } });
+  overlayView.setBackgroundColor('#00000000'); overlayView.setVisible(false);
+  win.contentView.addChildView(shellView); win.contentView.addChildView(overlayView);
+  for (const v of [shellView, overlayView]) { v.webContents.on('will-navigate', (e) => e.preventDefault()); v.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); }
+
+  browser = new Browser({ dir, win, shellView, overlayView });
+  driver = new Driver(browser, redactor);
+  browser.on('session', setupSession);
+
+  // The connector lives at a stable path so moving the app does not break paired agents.
+  const connectorSource = app.isPackaged ? path.join(process.resourcesPath, 'connector/portico-agent.mjs') : path.join(ROOT, 'connector/portico-agent.mjs');
+  connectorPath = path.join(dir, 'connector/portico-agent.mjs');
+  fs.mkdirSync(path.dirname(connectorPath), { recursive: true }); fs.copyFileSync(connectorSource, connectorPath);
+  server = new AgentServer({ registry, tasks, activity, broker, driver, redactor, dir, connectorFile: connectorSource });
+  await server.start().catch((e) => { remoteError = `Agents cannot connect: ${e.message}`; });
+  if (browser.settings.remote) await setRemote(browser.settings.remote).catch(() => {});
+
+  // ---- events
+  browser.on('change', push);
+  for (const [e, name] of [[vault, 'change'], [registry, 'change'], [tasks, 'change'], [server, 'change']]) e.on(name, push);
+  activity.on('change', () => strips());
+  audit.on('add', () => shellView.webContents.send('audit'));
+  broker.on('prompts', () => { attention(); showOverlay(); });
+  activity.on('stopped', (agentId) => {
+    for (const a of registry.list()) if (!agentId || a.id === agentId) { broker.dropAgent(a.id); tasks.stop((t) => t.agentId === a.id); }
+    for (const t of browser.tabs.values()) if (browser.agentLive.has(t.id) && (!agentId || t.owner === agentId)) t.view?.webContents.stop();
+  });
+  registry.on('revoked', (a) => { tasks.stop((t) => t.agentId === a.id); for (const t of browser.tabs.values()) if (t.owner === a.id) t.owner = null; if (vault.unlocked) tidyGrants(); });
+  vault.on('change', () => { if (vault.unlocked) syncHints(); });
+  browser.on('found', (r) => { if (find) { find.at = r.activeMatchOrdinal; find.of = r.matches; push(); } });
+  browser.on('navigated', (t) => { if (saveOffer?.tabId === t.id && Date.now() - saveOffer.t > 60_000) { saveOffer = null; strips(); } if (find?.tabId === t.id) { find = null; strips(); } });
+  for (const e of ['lock-screen', 'suspend']) powerMonitor.on(e, () => { if (browser.settings.lockMinutes) vault.lock(); });
+  setInterval(() => { const m = browser.settings.lockMinutes; if (m && vault.unlocked && powerMonitor.getSystemIdleTime() > m * 60) vault.lock(); }, 20_000);
+
+  ipcMain.on('page-op-result', (e, r) => driver.onResult(e, r));
+  ipcMain.on('page-login', onPageLogin);
+  ipcMain.handle('ui', async (e, name, args) => {
+    // Only our two windows, and only their top frame, may call these.
+    const ours = e.sender === shellView.webContents || e.sender === overlayView.webContents;
+    if (!ours || e.senderFrame !== e.sender.mainFrame || !e.senderFrame.url.startsWith(UI) || !Object.hasOwn(api, name)) return { error: 'Not allowed.' };
+    try { return { value: await api[name](...args) }; } catch (err) { return { error: err.message }; }
+  });
+
+  win.on('resize', () => browser.layout());
+  win.on('close', () => { quitting = true; vault.lock(); browser.save(); });
+  win.on('closed', () => app.quit());
+  for (const e of ['enter-full-screen', 'leave-full-screen']) win.on(e, push);
+  nativeTheme.on('updated', () => win.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#1b201e' : '#dde5e0'));
+  buildMenu();
+  await Promise.all([shellView.webContents.loadURL(`${UI}shell.html`), overlayView.webContents.loadURL(`${UI}overlay.html`)]);
+  if (browser.active) browser.activate(browser.active.id); else browser.layout();
+  ready = true; for (const u of waitingUrls.splice(0)) openUrl(u);
+};
+
+// ---- web sessions
+function setupSession(ses) {
+  ses.setUserAgent(ses.getUserAgent().replace(/ (portico|Electron)\/\S+/gi, ''));
+  const quiet = new Set(['clipboard-sanitized-write', 'fullscreen', 'pointerLock']);
+  const ask = { media: 'use your camera or microphone', geolocation: 'know your location', notifications: 'send notifications', 'clipboard-read': 'read your clipboard' };
+  const known = new Map();
+  ses.setPermissionRequestHandler((wc, perm, cb, details) => {
+    if (quiet.has(perm)) return cb(true);
+    const site = webOrigin(details.requestingUrl ?? wc.getURL()), key = `${site}|${perm}`;
+    if (!ask[perm] || !site) return cb(false);
+    if (known.has(key)) return cb(known.get(key));
+    if (pagePrompts.length > 3) return cb(false);
+    pagePrompts.push({ id: id('ask_'), type: 'permission', site, what: ask[perm], answer: (ok) => { known.set(key, ok); cb(ok); } });
+    showOverlay();
+  });
+  ses.setPermissionCheckHandler((_wc, perm, origin) => quiet.has(perm) || known.get(`${webOrigin(origin)}|${perm}`) === true);
+  ses.on('will-download', (_e, item) => {
+    const dir = app.getPath('downloads'), base = path.basename(item.getFilename()).replace(/^\.+/, '') || 'download', ext = path.extname(base);
+    let file = path.join(dir, base); for (let i = 1; fs.existsSync(file); i++) file = path.join(dir, `${path.basename(base, ext)} ${i}${ext}`);
+    item.setSavePath(file);
+    const d = { id: id('dl_'), name: path.basename(file), file, state: 'going', pct: 0 }; browser.downloads = [d, ...browser.downloads].slice(0, 5); push();
+    item.on('updated', () => { d.pct = item.getTotalBytes() ? Math.round((item.getReceivedBytes() / item.getTotalBytes()) * 100) : 0; push(); });
+    item.once('done', (_x, s) => { d.state = s === 'completed' ? 'done' : 'failed'; push(); });
+  });
+}
+function onPageLogin(e, { username, password } = {}) {
+  const t = [...browser.tabs.values()].find((x) => x.view?.webContents === e.sender);
+  if (!t || e.senderFrame !== e.sender.mainFrame || !vault.exists || typeof password !== 'string') return;
+  const site = webOrigin(e.senderFrame.url);
+  if (!site || !originIsSecure(site) || (vault.unlocked && vault.logins().some((l) => l.origin === site && l.username === username && vault.login(l.id).password === password))) return;
+  saveOffer = { tabId: t.id, site, username: String(username).slice(0, 300), password: password.slice(0, 2000), t: Date.now() };
+  strips();
+}
+
+// ---- agents
+const lanAddresses = () => Object.values(nodeOs.networkInterfaces()).flat().filter((i) => i.family === 'IPv4' && !i.internal && !i.address.startsWith('169.254.'))
+  .map((i) => ({ address: i.address, label: /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(i.address) ? 'Tailscale' : 'Local network' })).sort((a, b) => b.label.localeCompare(a.label));
+async function setRemote(address) {
+  remoteError = null;
+  if (address && !lanAddresses().some((a) => a.address === address)) { remoteError = `This Mac no longer has the address ${address}. Pick another.`; push(); throw new Error(remoteError); }
+  try { await server.setRemote(address); browser.settings.remote = address || null; } catch (e) { remoteError = `Could not listen on ${address}: ${e.message}`; throw new Error(remoteError); } finally { browser.changed(); }
+}
+const tidyGrants = () => vault.dropGrants(new Set(registry.list().map((a) => a.tokenHash)));
+function syncHints() {
+  tidyGrants();
+  for (const a of registry.list()) { const g = vault.grant(a.tokenHash), hint = { passwords: g.passwords.access, cards: g.cards.access }; if (JSON.stringify(hint) !== JSON.stringify(a.hint)) registry.update(a.id, { hint }); }
+}
+const attention = () => { if (broker.prompts().length && !win.isFocused()) app.dock?.bounce('informational'); };
+
+// ---- shared state for the two UI pages
+let timer = null;
+function push() { if (!timer && !quitting) timer = setTimeout(() => { timer = null; if (win.isDestroyed()) return; const s = state(); shellView.webContents.send('state', s); if (overlayView.getVisible()) overlayView.webContents.send('state', overlayState(s)); }, 16); }
+function strips() {
+  const act = activity.current();
+  browser.strips = (act.length ? 1 : 0) + (find ? 1 : 0) + (saveOffer ? 1 : 0);
+  browser.layout();
+}
+function state() {
+  const b = browser, wc = b.active?.view?.webContents, names = new Map(registry.list().map((a) => [a.id, a.name]));
+  return {
+    spaces: b.spaces.map(({ active, ...s }) => s), spaceId: b.spaceId, ui: b.ui, rects: b.rects(), active: b.space.active, full: win.isFullScreen(),
+    tabs: [...b.tabs.values()].map(({ view, ...t }) => ({ ...t, live: !!view, ownerName: names.get(t.owner) ?? null })), splits: b.splits,
+    nav: { back: !!wc?.navigationHistory.canGoBack(), forward: !!wc?.navigationHistory.canGoForward() },
+    settings: b.settings, searches: Object.entries(SEARCH).map(([k, v]) => [k, v[0]]), downloads: b.downloads.map(({ file, ...d }) => d),
+    activity: activity.current(), find, saveOffer: saveOffer && { site: saveOffer.site, username: saveOffer.username, locked: !vault.unlocked },
+    vault: { exists: vault.exists, unlocked: vault.unlocked, here: vault.unlocked && b.active ? vault.logins().filter((l) => l.origin === webOrigin(b.active.url)).length : 0 },
+    agents: registry.list().map(({ tokenHash, hint, ...a }) => ({ ...a, busy: activity.current().some((x) => x.agentId === a.id), hint, grant: vault.unlocked ? vault.grant(tokenHash) : null })),
+    pairing: registry.pendingCode, remote: { address: server.remote ?? null, error: remoteError, port: server.port },
+    tasks: tasks.list().slice(-60).reverse(), version: app.getVersion(),
+  };
+}
+const overlayState = (s) => ({ ...s, overlay, prompts: [...broker.prompts(), ...pagePrompts.map(({ answer, ...p }) => p)] });
+function showOverlay() {
+  const on = !!overlay.mode || broker.prompts().length > 0 || pagePrompts.length > 0;
+  const was = overlayView.getVisible();
+  overlayView.setVisible(on);
+  if (on) { win.contentView.addChildView(overlayView); overlayView.webContents.send('state', overlayState(state())); overlayView.webContents.focus(); }
+  else if (was) { overlayView.webContents.send('state', overlayState(state())); browser.focusPage(); }
+}
+const openOverlay = (o) => { overlay = { ...o, n: Date.now() }; showOverlay(); };
+
+const COMMANDS = () => [
+  ['New Space', 'space new', () => openOverlay({ mode: 'space' })], ['Split View with New Tab', 'split', () => splitNew()], ['Leave Split View', 'unsplit split', () => browser.unsplit(), !!browser.splitOf(browser.space.active)],
+  ['Send a Task to an Agent', 'task agent', () => api.panel(true)], ['Agents', 'agent pair mcp settings', () => api.view('agents')], ['Passwords and Cards', 'vault passwords cards settings', () => api.view('vault')], ['Vault Activity', 'audit log settings', () => api.view('activity')], ['Settings', 'preferences general', () => api.view('general')],
+  ['Stop All Agents', 'stop agent', () => activity.stop(), registry.list().length > 0], ['Lock Vault', 'lock vault', () => vault.lock(), vault.unlocked], ['Pin or Unpin Tab', 'pin unpin', () => browser.active && browser.move(browser.active.id, { pinned: !browser.active.pinned }), !!browser.active],
+  ['Clear Today Tabs', 'clear archive', () => browser.clearToday()], ['Reopen Closed Tab', 'reopen archive', () => browser.reopen(), browser.archive.length > 0], ['Hide or Show Sidebar', 'sidebar', () => api.toggleSidebar()],
+  ...browser.spaces.filter((s) => s.id !== browser.spaceId).map((s) => [`Go to ${s.name}`, `space ${s.name}`, () => browser.setSpace(s.id)]),
+].filter((c) => c[3] !== false);
+let splitFrom = null;
+const splitNew = () => { if (!browser.active) return openOverlay({ mode: 'command' }); splitFrom = browser.space.active; openOverlay({ mode: 'command', split: true }); };
+
+function suggest(q) {
+  const s = q.trim().toLowerCase(), out = []; const words = s.split(/\s+/).filter(Boolean);
+  const hit = (...xs) => words.every((w) => xs.some((x) => String(x ?? '').toLowerCase().includes(w)));
+  const tabs = [...browser.tabs.values()].filter((t) => t.id !== browser.space.active && hit(t.title, t.url)).sort((a, b) => b.last - a.last).slice(0, s ? 4 : 5)
+    .map((t) => ({ kind: 'tab', id: t.id, title: t.title || t.url, sub: browser.spaces.find((x) => x.id === t.spaceId).name, url: t.url, favicon: t.favicon }));
+  if (!s) return [...tabs, ...COMMANDS().slice(0, 6).map(([title]) => ({ kind: 'command', title }))];
+  const url = browser.parse(q);
+  out.push(url ? { kind: 'url', title: q.trim(), sub: 'Open', url } : { kind: 'search', title: q.trim(), sub: (SEARCH[browser.settings.search] ?? SEARCH.google)[0], url: browser.searchUrl(q.trim()) });
+  const cmds = COMMANDS().filter(([t, k]) => s.length > 1 && hit(t, k)).slice(0, 4).map(([title]) => ({ kind: 'command', title }));
+  const seen = new Set([url, ...tabs.map((t) => t.url)]);
+  const hist = browser.history.filter((h) => !seen.has(h.url) && hit(h.title, h.url)).sort((a, b) => b.n - a.n).slice(0, 6).map((h) => ({ kind: 'history', title: h.title || h.url, sub: h.url.replace(/^https?:\/\/(www\.)?/, ''), url: h.url }));
+  return [...out, ...tabs, ...cmds, ...hist].slice(0, 9);
+}
+
+// ---- everything the UI may ask for. Agents have no route here.
+const api = {
+  state: () => overlayState(state()),
+  suggest,
+  choose: (item, mode) => {
+    const from = splitFrom; splitFrom = null; overlay = { mode: null }; showOverlay();
+    if (item.kind === 'command') return void COMMANDS().find((c) => c[0] === item.title)?.[2]();
+    if (item.kind === 'tab') { if (mode === 'split' && from) browser.split(from, item.id); else browser.activate(item.id); return; }
+    if (!webOrigin(item.url)) return;
+    if (mode === 'edit' && browser.active) browser.go(item.url);
+    else if (mode === 'split' && from && browser.tabs.has(from)) { const n = browser.create({ url: item.url, background: true }); browser.split(from, n.id); }
+    else browser.create({ url: item.url });
+  },
+  closeOverlay: () => { splitFrom = null; overlay = { mode: null }; showOverlay(); },
+  command: (edit) => openOverlay({ mode: 'command', ...(edit && browser.active ? { edit: true, text: browser.active.url } : {}) }),
+  splitNew,
+  // tabs and spaces
+  activate: (t) => browser.activate(t), close: (t) => browser.close(t), nav: (a) => browser.nav(a), tabMenu: (t) => browser.tabMenu(t),
+  move: (t, o) => browser.move(t, { pinned: !!o.pinned, before: o.before ?? null }), split: (a, b) => browser.split(a, b), ratio: (r) => browser.setRatio(+r),
+  clearToday: () => browser.clearToday(), setSpace: (s) => browser.setSpace(s), addSpace: (o) => { overlay = { mode: null }; showOverlay(); browser.addSpace(o); },
+  editSpace: (s, o) => { overlay = { mode: null }; showOverlay(); browser.editSpace(s, o); }, removeSpace: (s) => browser.removeSpace(s),
+  spaceDialog: (s) => openOverlay({ mode: 'space', space: s }),
+  spaceMenu: (sid) => Menu.buildFromTemplate([{ label: 'Edit Space', click: () => openOverlay({ mode: 'space', space: sid }) }, { label: 'Delete Space', enabled: browser.spaces.length > 1, click: async () => {
+    const n = browser.inSpace(sid).length; const { response } = await dialog.showMessageBox(win, { type: 'question', message: `Delete “${browser.spaces.find((s) => s.id === sid).name}”?`, detail: n ? `Its ${n} tab(s) will close.` : '', buttons: ['Delete', 'Cancel'], defaultId: 1, cancelId: 1 }); if (response === 0) browser.removeSpace(sid); } }]).popup({ window: win }),
+  sidebar: (w) => { browser.ui.sidebar = Math.round(Math.min(420, Math.max(210, +w))); browser.ui.hidden = false; browser.layout(); }, toggleSidebar: () => { browser.ui.hidden = !browser.ui.hidden; win.setWindowButtonVisibility(!browser.ui.hidden); browser.layout(); },
+  panel: (on) => { browser.ui.panel = on ?? !browser.ui.panel; browser.layout(); if (browser.ui.panel) { shellView.webContents.focus(); shellView.webContents.send('focus-task'); } },
+  view: (v) => { browser.ui.view = ['page', 'agents', 'vault', 'activity', 'general'].includes(v) ? v : 'page'; browser.layout(); browser.focusPage(); },
+  find: (text, opts = {}) => {
+    const wc = browser.active?.view?.webContents; if (!wc) return;
+    if (text === null) { find = null; wc.stopFindInPage('keepSelection'); strips(); browser.focusPage(); return; }
+    if (!find) { find = { tabId: browser.active.id, text: '', at: 0, of: 0 }; strips(); shellView.webContents.focus(); shellView.webContents.send('focus-find'); }
+    find.text = text; if (text) wc.findInPage(text, opts); else { wc.stopFindInPage('clearSelection'); find.at = find.of = 0; } push();
+  },
+  showDownload: (d) => { const x = browser.downloads.find((y) => y.id === d); if (x) os.showItemInFolder(x.file); }, clearDownloads: () => { browser.downloads = browser.downloads.filter((d) => d.state === 'going'); push(); },
+  setting: (k, v) => {
+    if (k === 'search' && SEARCH[v]) browser.settings.search = v; else if (k === 'archiveHours' && [0, 12, 24, 168].includes(+v)) browser.settings.archiveHours = +v; else if (k === 'lockMinutes' && [0, 15, 60, 240].includes(+v)) browser.settings.lockMinutes = +v; else throw new Error('Bad setting.');
+    browser.changed();
+  },
+  clearHistory: () => { browser.history = []; browser.historyDirty = true; browser.archive = []; browser.changed(); },
+  // agents
+  addresses: lanAddresses, setRemote: (a) => setRemote(a),
+  pair: ({ name, address }) => {
+    if (address && address !== server.remote) throw new Error('Turn on connections from other computers first.');
+    const c = registry.createCode(name), pin = server.identity.pin, port = server.port + 1, plain = c.code.replace('-', '');
+    const link = `portico://${address || '127.0.0.1'}:${port}?code=${plain}&pin=${Buffer.from(pin, 'base64').toString('base64url')}`;
+    const command = address
+      ? `curl -fsSk --pinnedpubkey "sha256//${pin}" -H "X-Pair-Code: ${plain}" https://${address}:${port}/connector -o portico-agent.mjs && node portico-agent.mjs pair "${link}"`
+      : `node "${connectorPath}" pair "${link}"`;
+    return { ...c, command };
+  },
+  cancelPair: () => registry.cancelCode(), revoke: (a) => registry.revoke(a), rename: (a, name) => registry.update(a, { name }), tabsAccess: (a, v) => registry.update(a, { tabs: v }),
+  grant: (a, kind, field, level) => { const g = registry.get(a); if (!g) throw new Error('No such agent.'); vault.setGrant(g.tokenHash, kind, field, level); },
+  stop: (a) => activity.stop(a ?? undefined), resume: (a) => activity.resume(a), watch: (t) => browser.activate(t),
+  sendTask: (a, text, attach) => {
+    if (!registry.get(a)) throw new Error('Choose an agent.');
+    const t = attach && browser.active; const task = tasks.create(a, text, t ? { id: t.id, title: t.title, url: t.url } : null);
+    if (registry.get(a).paused) activity.resume(a); return task.id;
+  },
+  stopTask: (tid) => { const t = tasks.get(tid); if (t?.status === 'running') activity.stop(t.agentId); else if (t) tasks.stop((x) => x.id === tid); }, removeTask: (t) => tasks.remove(t),
+  // approvals
+  answer: (pid, yes, opts) => {
+    const i = pagePrompts.findIndex((p) => p.id === pid);
+    if (i >= 0) { pagePrompts.splice(i, 1)[0].answer(!!yes); showOverlay(); return; }
+    const p = broker.prompts().find((x) => x.id === pid); if (p?.type === 'unlock' && yes) throw new Error('Enter the passphrase.');
+    broker.decide(pid, yes === true, { remember: opts?.remember === true });
+  },
+  // vault
+  vaultCreate: (p) => vault.create(p), vaultUnlock: (p) => vault.unlock(p), vaultLock: () => vault.lock(), vaultPass: (a, b) => vault.changePassphrase(a, b),
+  vaultItems: () => ({ logins: vault.logins(), cards: vault.cards() }), saveLogin: (l) => vault.saveLogin(l), saveCard: (c) => vault.saveCard(c), removeItem: (k, i) => vault.remove(k, i), forgetSites: (c) => vault.setCardSites(c, []),
+  reveal: (k, i, f) => (k === 'card' ? vault.card(i) : vault.login(i))?.[f] ?? '',
+  copy: (k, i, f) => { const v = (k === 'card' ? vault.card(i) : vault.login(i))?.[f]; if (!v) return; clipboard.writeText(v); setTimeout(() => { if (clipboard.readText() === v) clipboard.clear(); }, 30_000); },
+  importCsv: async () => {
+    const r = await dialog.showOpenDialog(win, { message: 'Choose a password export (CSV)', filters: [{ name: 'CSV', extensions: ['csv'] }], properties: ['openFile'] });
+    return r.canceled ? null : vault.importLogins(parseCsv(fs.readFileSync(r.filePaths[0], 'utf8')));
+  },
+  saveOffer: (yes) => { const o = saveOffer; if (yes && o) { if (!vault.unlocked) return openOverlay({ mode: 'unlock' }); const same = vault.logins().find((l) => l.origin === o.site && l.username === o.username); vault.saveLogin({ id: same?.id, title: same?.title, origin: o.site, username: o.username, password: o.password }); } saveOffer = null; strips(); },
+  fillMine: () => {
+    const t = browser.active; if (!t) return; if (!vault.unlocked) return openOverlay({ mode: 'unlock' });
+    const origin = driver.origin(t.id), put = (kind, item) => { const data = kind === 'login' ? item : { number: item.number, exp: item.exp, cvc: item.cvc, holder: item.holder }; redactor.add(item.password ?? item.number); driver.fill(t.id, kind, origin, data).catch(() => {}); };
+    if (!origin || !originIsSecure(origin)) return;
+    const logins = vault.logins().filter((l) => l.origin === origin);
+    Menu.buildFromTemplate([...(logins.length ? logins.map((l) => ({ label: l.username || l.title, click: () => put('login', vault.login(l.id)) })) : [{ label: 'No saved login for this site', enabled: false }]), { type: 'separator' }, ...vault.cards().map((c) => ({ label: `${c.label} (${c.last4})`, click: () => put('card', vault.card(c.id)) })), { type: 'separator' }, { label: 'Passwords and Cards…', click: () => api.view('vault') }]).popup({ window: win });
+  },
+  audit: () => audit.recent(),
+  copyText: (s) => clipboard.writeText(String(s)),
+};
+
+function buildMenu() {
+  const k = (label, accelerator, click, more = {}) => ({ label, accelerator, click, ...more });
+  const wc = () => browser.active?.view?.webContents;
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: 'Portico', submenu: [{ role: 'about' }, { type: 'separator' }, k('Settings…', 'Cmd+,', () => api.view('general')), { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
+    { label: 'File', submenu: [k('New Tab', 'Cmd+T', () => (overlay.mode === 'command' && !overlay.edit ? api.closeOverlay() : api.command())), k('Open Address', 'Cmd+L', () => api.command(true)), k('Reopen Closed Tab', 'Cmd+Shift+T', () => browser.reopen()), { type: 'separator' }, k('Close Tab', 'Cmd+W', () => (overlay.mode ? api.closeOverlay() : browser.ui.view !== 'page' ? api.view('page') : browser.active ? browser.close(browser.active.id) : null)) ] },
+    { role: 'editMenu' },
+    { label: 'View', submenu: [k('Find in Page', 'Cmd+F', () => api.find(find?.text ?? '')), { type: 'separator' }, k('Reload', 'Cmd+R', () => browser.nav('reload')), k('Back', 'Cmd+[', () => browser.nav('back')), k('Forward', 'Cmd+]', () => browser.nav('forward')), { type: 'separator' },
+      k('Zoom In', 'Cmd+Plus', () => wc()?.setZoomLevel(wc().getZoomLevel() + 0.5)), k('Zoom In', 'Cmd+=', () => wc()?.setZoomLevel(wc().getZoomLevel() + 0.5), { visible: false }), k('Zoom Out', 'Cmd+-', () => wc()?.setZoomLevel(wc().getZoomLevel() - 0.5)), k('Actual Size', 'Cmd+0', () => wc()?.setZoomLevel(0)), { type: 'separator' },
+      k('Hide or Show Sidebar', 'Cmd+S', () => api.toggleSidebar()), k('Split View', 'Ctrl+Shift+=', splitNew), k('Leave Split View', 'Ctrl+Shift+-', () => browser.unsplit()), { role: 'togglefullscreen' }, k('Developer Tools', 'Alt+Cmd+I', () => wc()?.toggleDevTools())] },
+    { label: 'Spaces', submenu: [k('New Space…', 'Ctrl+Shift+N', () => openOverlay({ mode: 'space' })), k('Next Space', 'Alt+Cmd+Right', () => browser.stepSpace(1)), k('Previous Space', 'Alt+Cmd+Left', () => browser.stepSpace(-1)), { type: 'separator' }, ...Array.from({ length: 9 }, (_, i) => k(`Space ${i + 1}`, `Ctrl+${i + 1}`, () => browser.spaces[i] && browser.setSpace(browser.spaces[i].id)))] },
+    { label: 'Tabs', submenu: [k('Pin or Unpin', 'Cmd+D', () => browser.active && browser.move(browser.active.id, { pinned: !browser.active.pinned })), k('Next Tab', 'Alt+Cmd+Down', () => step(1)), k('Previous Tab', 'Alt+Cmd+Up', () => step(-1)), { type: 'separator' }, ...Array.from({ length: 9 }, (_, i) => k(`Tab ${i + 1}`, `Cmd+${i + 1}`, () => { const t = ordered()[i]; if (t) browser.activate(t.id); }, { visible: false })), k('Fill Password or Card', 'Cmd+Shift+L', () => api.fillMine())] },
+    { label: 'Agents', submenu: [k('Tasks', 'Cmd+J', () => api.panel()), k('Agents Settings', 'Cmd+Shift+A', () => api.view('agents')), k('Passwords and Cards', 'Cmd+Shift+P', () => api.view('vault')), { type: 'separator' }, k('Stop All Agents', 'Cmd+.', () => activity.stop())] },
+    { role: 'windowMenu' },
+  ]));
+}
+const ordered = () => { const l = browser.inSpace(); return [...l.filter((t) => t.pinned), ...l.filter((t) => !t.pinned)]; };
+const step = (n) => { const l = ordered(), i = l.findIndex((t) => t.id === browser.space.active); if (l.length) browser.activate(l[(i + n + l.length) % l.length].id); };
+
+app.on('web-contents-created', (_e, wc) => wc.on('will-attach-webview', (e) => e.preventDefault()));
+app.on('open-url', (e, u) => { e.preventDefault(); openUrl(u); });
+app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+app.on('window-all-closed', () => app.quit());
+app.whenReady().then(start).catch((e) => { console.error(e); dialog.showErrorBox('Portico could not start', String(e.message)); app.exit(1); });
