@@ -1,0 +1,68 @@
+name: Portico
+options:
+  bundleIdPrefix: io.github.sanjaydivakar123.portico
+  deploymentTarget: { iOS: "17.0" }
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    CODE_SIGN_STYLE: Automatic
+    GENERATE_INFOPLIST_FILE: NO
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+targets:
+  Portico:
+    type: application
+    platform: iOS
+    sources:
+      - path: Portico
+      - path: ../connector/portico-agent.mjs
+        buildPhase: resources
+      - path: ../LICENSE
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.sanjaydivakar123.portico.ios
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_FILE: Portico/Info.plist
+    info:
+      path: Portico/Info.plist
+      properties:
+        CFBundleDisplayName: Portico
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen: { UIColorName: Launch }
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UIApplicationSceneManifest: { UIApplicationSupportsMultipleScenes: false }
+        NSAppTransportSecurity: { NSAllowsArbitraryLoadsInWebContent: true }
+        NSFaceIDUsageDescription: Unlocks your saved passwords and cards.
+        NSLocalNetworkUsageDescription: Opens pages on your own network, and lets agents you pair on it use this browser.
+        NSCameraUsageDescription: For web pages you allow to use the camera.
+        NSMicrophoneUsageDescription: For web pages you allow to use the microphone.
+        NSLocationWhenInUseUsageDescription: For web pages you allow to see your location.
+        NSPhotoLibraryAddUsageDescription: Saves pictures you choose from web pages.
+  PorticoTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [PorticoTests]
+    dependencies: [{ target: Portico }]
+    settings: { base: { GENERATE_INFOPLIST_FILE: YES, PRODUCT_BUNDLE_IDENTIFIER: io.github.sanjaydivakar123.portico.ios.tests } }
+  PorticoUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [PorticoUITests]
+    dependencies: [{ target: Portico }]
+    settings: { base: { GENERATE_INFOPLIST_FILE: YES, PRODUCT_BUNDLE_IDENTIFIER: io.github.sanjaydivakar123.portico.ios.uitests } }
+schemes:
+  Portico:
+    build: { targets: { Portico: all, PorticoTests: [test], PorticoUITests: [test] } }
+    run: { config: Debug }
+    test: { config: Debug, targets: [PorticoTests, PorticoUITests] }
+    archive: { config: Release }

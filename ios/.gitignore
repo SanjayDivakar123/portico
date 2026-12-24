@@ -1,0 +1,8 @@
+*.xcodeproj
+build/
+.dd/
+*.xcarchive
+*.ipa
+*.p8
+*.mobileprovision
+.DS_Store
