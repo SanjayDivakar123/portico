@@ -173,7 +173,7 @@ import WebKit
         #endif
         t.web = w
         t.watching = [
-            w.observe(\.title) { [weak t] w, _ in MainActor.assumeIsolated { if let s = w.title, !s.isEmpty { t?.title = s } } },
+            w.observe(\.title) { [weak self, weak t] w, _ in MainActor.assumeIsolated { if let t, let s = w.title, !s.isEmpty { t.title = s; self?.retitle(t) } } },
             w.observe(\.isLoading) { [weak t] w, _ in MainActor.assumeIsolated { t?.loading = w.isLoading } },
             w.observe(\.estimatedProgress) { [weak t] w, _ in MainActor.assumeIsolated { t?.progress = w.estimatedProgress } },
             w.observe(\.canGoBack) { [weak t] w, _ in MainActor.assumeIsolated { t?.canBack = w.canGoBack } },
@@ -226,6 +226,8 @@ import WebKit
         if history.count > 1000 { history.removeLast(history.count - 1000) }
         save()
     }
+    /// The title often arrives after the page has loaded.
+    private func retitle(_ t: Tab) { if !t.isPrivate, t.owner == nil, !t.loading, let u = t.url?.absoluteString, history.first?.url == u { history[0].title = t.title; save() } }
     func forget(_ v: Visit) { history.removeAll { $0.url == v.url }; save() }
     func clearHistory() { history = []; closed = []; save() }
     func clearSiteData() async {

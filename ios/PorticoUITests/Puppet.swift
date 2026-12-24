@@ -20,7 +20,12 @@ final class Puppet: XCTestCase {
             case "activate": app.activate()
             case "terminate": app.terminate()
             case "home": XCUIDevice.shared.press(.home)
-            case "tap": if e.waitForExistence(timeout: wait) { if e.isHittable { e.tap() } else { e.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5)).tap() } } else { reply = ["ok": false, "error": "not found: \(id)"] }
+            case "tap": if e.waitForExistence(timeout: wait) {
+                for _ in 0..<5 where !e.isHittable && e.frame.midY > app.frame.height * 0.75 { app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.6)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.35))) }
+                for _ in 0..<5 where !e.isHittable && e.frame.midY < 40 { app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.35)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.6))) }
+                if e.isHittable { e.tap() } else { e.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5)).tap() } } else { reply = ["ok": false, "error": "not found: \(id)"] }
+            case "flip": // the switch itself, not its label. Reports the value before and after.
+                if e.waitForExistence(timeout: wait) { let was = "\(e.value ?? "")"; e.coordinate(withNormalizedOffset: .init(dx: 0.93, dy: 0.5)).tap(); reply = ["ok": "\(e.value ?? "")" != was, "error": "did not flip"] } else { reply = ["ok": false, "error": "not found: \(id)"] }
             case "hold": if e.waitForExistence(timeout: wait) { e.press(forDuration: 1) } else { reply = ["ok": false, "error": "not found: \(id)"] }
             case "at": app.coordinate(withNormalizedOffset: .init(dx: c["x"] as! Double, dy: c["y"] as! Double)).tap()
             case "swipe": let f = c["from"] as! [Double], t = c["to"] as! [Double]; app.coordinate(withNormalizedOffset: .init(dx: f[0], dy: f[1])).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: .init(dx: t[0], dy: t[1])))

@@ -9,7 +9,7 @@ export const APP = 'io.github.sanjaydivakar123.portico.ios';
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const UDID = process.env.UDID, SHOTS = process.env.SHOTS ?? '/tmp/portico-ios-shots';
 if (!UDID) throw new Error('Set UDID to a booted simulator.');
-export const sim = (...a) => execFileSync('xcrun', ['simctl', ...a], { encoding: 'utf8' });
+export const sim = (...a) => execFileSync('xcrun', ['simctl', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 execFileSync('mkdir', ['-p', SHOTS]);
 export const shot = (name) => { sim('io', UDID, 'screenshot', path.join(SHOTS, `${name}.png`)); };
 export const face = (ok = true) => sim('spawn', UDID, 'notifyutil', '-p', `com.apple.BiometricKit_Sim.${ok ? 'pearl.match' : 'pearl.nomatch'}`);

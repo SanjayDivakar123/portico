@@ -13,6 +13,8 @@ const pages = {
   '/long': `<title>Long page</title>${css}<h1>Long page</h1>${Array.from({ length: 80 }, (_, i) => `<p>Paragraph ${i + 1} of the long page.</p>`).join('')}<p>needle</p>`,
 };
 export async function site() {
+  // A new name each run: the simulator can keep an old cookie even after the app is deleted, and cookies ignore the port.
+  const name = `who${Date.now()}`;
   const seen = [], servers = [];
   const make = (extra = {}) => new Promise((ok) => { const s = http.createServer(async (q, r) => {
     const u = new URL(q.url, 'http://x'); let b = ''; for await (const c of q) b += c; seen.push({ url: q.url, body: b, cookie: q.headers.cookie ?? '' });
@@ -20,7 +22,7 @@ export async function site() {
     if (u.pathname === '/search') return r.end(`<title>Results</title>${css}<h1>Results for ${u.searchParams.get('q')?.replace(/</g, '')}</h1>`);
     if (u.pathname === '/welcome') return r.end(`<title>Welcome</title>${css}<h1>Signed in</h1>`);
     if (u.pathname === '/file') { r.setHeader('content-type', 'text/csv'); r.setHeader('content-disposition', 'attachment; filename="prices.csv"'); return r.end('item,price\nmug,4\n'); }
-    if (u.pathname === '/cookie') { r.setHeader('set-cookie', 'who=normal; Max-Age=9999'); return r.end(`<title>Cookie</title>${css}<h1>Cookie: ${q.headers.cookie ?? 'none'}</h1>`); }
+    if (u.pathname === '/cookie') { r.setHeader('set-cookie', `${name}=normal; Max-Age=9999`); return r.end(`<title>Cookie</title>${css}<h1>Cookie: ${q.headers.cookie?.includes(name) ? 'normal' : 'none'}</h1>`); }
     if (!all[u.pathname]) r.statusCode = 404; r.end(all[u.pathname] ?? 'none');
   }); servers.push(s); s.listen(0, '127.0.0.1', () => ok(`http://127.0.0.1:${s.address().port}`)); });
   // The second address is another site to the browser: a sign-in form there, inside a frame, must stay untouched.

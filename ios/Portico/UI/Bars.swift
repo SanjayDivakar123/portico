@@ -35,7 +35,7 @@ struct BottomBar: View {
             Button { app.editing = true } label: {
                 HStack(spacing: 8) {
                     if let o = app.registry.get(t?.owner) { AgentTag(name: o.name) }
-                    else if t?.url != nil, t?.secure == false, t?.loading == false { Image(systemName: "lock.open").font(.footnote).foregroundStyle(Palette.warn) }
+                    else if t?.url != nil, t?.secure == false, t?.loading == false, t?.failure == nil { Image(systemName: "lock.open").font(.footnote).foregroundStyle(Palette.warn) }
                     Text(t?.url == nil ? "Search or enter address" : t?.host.isEmpty == false ? t!.host : t?.name ?? "").font(.body.weight(t?.url == nil ? .regular : .medium)).foregroundStyle(t?.url == nil ? pal.mute : pal.ink).lineLimit(1).truncationMode(.head)
                 }.frame(maxWidth: .infinity, minHeight: 48).padding(.leading, t?.url == nil ? 16 : 48).padding(.trailing, t?.url == nil ? 16 : 0)
             }.buttonStyle(PressStyle())
@@ -78,13 +78,13 @@ struct BottomBar: View {
                     Button("Fill a Card", systemImage: "creditcard") { Task { await app.pick(.card) } }
                     Button("Fill a Password", systemImage: "key.horizontal") { Task { await app.pick(.login) } }
                 }
-                Section {
-                    if !t.isPrivate { Button(t.pinned ? "Unpin" : "Pin Tab", systemImage: t.pinned ? "pin.slash" : "pin") { b.pin(t, !t.pinned) } }
-                    Button("Find in Page", systemImage: "magnifyingglass") { t.web?.findInteraction?.presentFindNavigator(showingReplace: false) }
+                ControlGroup {
+                    if !t.isPrivate { Button(t.pinned ? "Unpin" : "Pin", systemImage: t.pinned ? "pin.slash" : "pin") { b.pin(t, !t.pinned) } }
+                    Button("Find", systemImage: "magnifyingglass") { t.web?.findInteraction?.presentFindNavigator(showingReplace: false) }
                     Button("Share", systemImage: "square.and.arrow.up") { app.sheet = .share }
                 }
             }
-            Section {
+            ControlGroup {
                 Button("New Private Tab", systemImage: "eyeglasses") { b.activate(b.create(nil, isPrivate: true)); app.editing = true }
                 Button("New Tab", systemImage: "plus") { b.open(nil); app.editing = true }
             }
