@@ -1,7 +1,7 @@
 {
   "name": "portico",
   "productName": "Portico",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "license": "MIT",
   "description": "A sidebar browser your own agents can use, with permissions you control.",

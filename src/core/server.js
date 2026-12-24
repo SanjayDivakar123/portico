@@ -8,6 +8,7 @@ import selfsigned from 'selfsigned';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { readJson, writeJson } from './util.js';
 import { buildMcpServer } from './tools.js';
+import { SyncError } from './sync.js';
 
 const MAX_BODY = 1024 * 1024;
 export const spkiPin = (cert) => crypto.createHash('sha256').update(new crypto.X509Certificate(cert).publicKey.export({ type: 'spki', format: 'der' })).digest('base64');
@@ -115,6 +116,13 @@ export class AgentServer extends EventEmitter {
       try { this.registry.checkCode(req.headers['x-pair-code']); } catch (e) { return this.#send(res, 403, { error: e.code }); }
       res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' });
       return res.end(fs.readFileSync(this.connectorFile));
+    }
+
+    // The person's other Macs. Their tokens open nothing else, and an agent's token does not open this.
+    if (this.sync && req.method === 'POST' && url.startsWith('/sync/')) {
+      const t = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1], pair = url === '/sync/pair'; if (!pair && !this.sync.knows(t)) return this.#send(res, 401, { message: 'This Mac was removed from sync there.' });
+      const gone = new AbortController(); res.on('close', () => gone.abort());
+      try { return this.#send(res, 200, await this.sync.answer(url, t, await this.#body(req, pair ? 4096 : 64 * MAX_BODY), gone.signal)); } catch (e) { return this.#send(res, e instanceof SyncError ? e.status : e.status ?? 400, { message: e instanceof SyncError ? e.message : 'That request was not understood.' }); }
     }
 
     const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];

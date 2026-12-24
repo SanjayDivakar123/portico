@@ -20,6 +20,5 @@ export class Bookmarks extends EventEmitter {
   }
   remove(ids) { const s = new Set([ids].flat()); this.items = this.items.filter((b) => !s.has(b.id)); this.#save(); }
   /** Used by sync. */
-  put(b) { const i = this.items.findIndex((x) => x.id === b.id); if (i < 0) this.items.push(b); else this.items[i] = b; }
-  flush() { this.#save(); }
+  replace(items) { this.items = items; this.#save(); }
 }

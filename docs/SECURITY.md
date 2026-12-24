@@ -43,6 +43,15 @@ A random key encrypts the contents (AES-256-GCM). The passphrase wraps that key 
 
 A tab's owner is what gives an agent access to it, and what the tag in the sidebar shows. Both end together: when the task the tab was opened in finishes, fails or is stopped, or after five minutes without a call outside a task. Not while a call is running or a question is waiting for the person.
 
+## Sync
+
+- Uses the same port, key and pinning as agents on other computers, but its own tokens. A sync token cannot call agent tools, and an agent's token cannot call sync. Pairing needs a live one-time code: 10 characters, five minutes, five guesses.
+- The joining Mac checks the other's key before it sends the code or any data, and on every connection after that. The connection is TLS from Mac to Mac, so nobody in between can read it.
+- Agents, permissions, tasks, approvals, card sites you remembered, network addresses and lock settings are not part of what sync reads or writes, so another Mac cannot grant an agent anything.
+- Every record from another Mac is checked for type, size and address before it is used. Opening a synced tab is up to the person; nothing loads by itself.
+- Passwords and cards move only when the switch is on at both ends and both vaults are unlocked. Sync's notes about them are kept inside the vault, not in the plain sync file.
+- Removing a Mac cancels its token at once. It keeps what it already had. Sync trusts the paired Mac: someone in control of it can change or delete what is synced here.
+
 ## Extensions
 
 - Packages from the store are checked against two signatures, the extension's own key and Google's store key, before they are unpacked. Links, paths that lead out of the folder and oversized packages are refused.

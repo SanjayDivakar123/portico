@@ -20,6 +20,15 @@ Upgrading keeps your spaces, tabs, vault, agents and tasks.
 
 After you sign in somewhere, Portico offers to save the password in its encrypted vault, or to update it. The first time, it helps you set the vault up. Choose **Never for This Site** to stop it on one site.
 
+## Sync between your Macs
+
+Settings, **Sync**. On one Mac choose **Add Another Mac** and create a code; on the other choose **Join With a Code** and paste it. Both need to be on the same Tailscale or local network. The Mac that made the code has to be on for the others to sync; changes made in the meantime are caught up later.
+
+- Synced: spaces, pinned and open tabs, bookmarks, search engine, tab clean-up time, "never save" sites, and which extensions you have (you add them yourself on each Mac).
+- Passwords and cards: only if you switch them on, on both Macs. Each Mac keeps its own vault and passphrase.
+- Never: agents, their permissions, tasks, remembered approvals, history, website sign-ins, lock and update settings.
+- If something was changed on two Macs, the later change wins. Closing a tab closes it everywhere, except where you are looking at it.
+
 ## Extensions
 
 Open an extension in the Chrome Web Store and press **Add to Portico**, or go to Settings, **Extensions**. You see what it can do before it is added. An extension that can read a page can also read passwords and cards that are filled in there.
@@ -82,7 +91,7 @@ Set per agent, under Agents:
 ## Known limits
 
 - Extensions: many work, some only partly, a few not at all. See [docs/EXTENSIONS.md](docs/EXTENSIONS.md).
-- No Netflix-style protected video, no sync, no built-in ad blocker (uBlock Origin Lite works).
+- No Netflix-style protected video and no built-in ad blocker (uBlock Origin Lite works).
 - Card forms inside a frame fill for Stripe, Adyen, Braintree, Square and Checkout.com. Frames of other payment companies do not. PayPal, Apple Pay and Google Pay are not card forms.
 - Google may refuse sign-in from browsers that are not Chrome, Safari or Firefox.
 - One window. Split view shows two tabs.

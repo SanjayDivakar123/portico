@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.0
+
+- Added: sync between your own Macs over Tailscale or the local network. Paired with a one-time code, encrypted, no server. Spaces, pinned and open tabs, bookmarks, search engine, tab clean-up time, "never save" sites and the list of extensions.
+- Added: passwords and cards can sync too, each with its own switch, off by default and needed on both Macs.
+- The later change wins, also for deletes. Changes made while apart are caught up later. A password that loses is kept with the login.
+
 ## 0.7.0
 
 - Added: Chrome extensions from the Chrome Web Store or an unpacked folder, with toolbar buttons, popups, options, on/off, remove and updates. What works is listed in docs/EXTENSIONS.md; it is not everything.

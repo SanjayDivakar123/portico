@@ -234,6 +234,9 @@ export class Browser extends EventEmitter {
     if (action === 'reload') { if (t.error) { t.error = null; wc.loadURL(t.url).catch(() => {}); this.layout(); } else wc.reload(); } if (action === 'stop') wc.stop();
   }
 
+  /** Is this tab on screen in this window right now? */
+  shown(t) { return this.ui.view === 'page' && t.spaceId === this.spaceId && (this.splitOf(this.space.active)?.ids ?? [this.space.active]).includes(t.id); }
+
   // ---- split view
   splitOf(tid) { return this.splits.find((s) => s.ids.includes(tid)) ?? null; }
   split(a, b) {

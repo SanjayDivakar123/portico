@@ -1,4 +1,10 @@
 {
+ "0.8.0": [
+  "Sync between your own Macs: spaces, pinned and open tabs, bookmarks, the search engine and the list of extensions. Settings, Sync.",
+  "The Macs talk directly and encrypted, over Tailscale or your local network. Nothing goes through a server.",
+  "Passwords and cards sync only if you switch each on, on both Macs.",
+  "Agents, their permissions and what you allowed them never sync."
+ ],
  "0.7.0": [
   "Chrome extensions: open one in the Chrome Web Store and press Add to Portico, or load one from a folder. Settings, Extensions lists them.",
   "Dark Reader, uBlock Origin Lite and Vimium work. Bitwarden, Grammarly and Google Translate work partly. Tampermonkey does not.",

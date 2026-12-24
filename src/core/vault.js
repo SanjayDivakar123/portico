@@ -152,6 +152,26 @@ export class Vault extends EventEmitter {
     this.#put('cards', item);
     return item.id;
   }
+  // Sync. Its notes on logins and cards live in here, encrypted, because they are about passwords.
+  get syncNotes() { this.#need(); return this.#data.sync ??= {}; }
+  saveSyncNotes() { this.#need(); this.#save(); }
+  clearSyncNotes() { this.#need(); if (this.#data.sync) { delete this.#data.sync; this.#save(); } }
+  /** Logins and cards from another Mac, already checked. Permissions are not touched. A replaced password is kept with the login. */
+  applySync(logins, cards) {
+    this.#need();
+    for (const [itemId, v] of logins) {
+      const old = this.login(itemId); if (!v) { this.#data.logins = this.#data.logins.filter((l) => l.id !== itemId); continue; }
+      const twin = !old && this.#data.logins.find((l) => l.origin === v.origin && l.username === v.username && l.password === v.password); if (twin) this.#data.logins = this.#data.logins.filter((l) => l !== twin); // saved on both Macs before they knew each other
+      const past = [...(old && old.password !== v.password ? [{ password: old.password, until: Date.now() }] : []), ...(v.past ?? []), ...(old?.past ?? [])].filter((p, i, a) => p.password !== v.password && a.findIndex((q) => q.password === p.password) === i).slice(0, 5);
+      const item = { id: itemId, title: v.title, origin: v.origin, username: v.username, password: v.password, updated: Date.now(), ...(past.length ? { past } : {}) }, i = this.#data.logins.findIndex((l) => l.id === itemId); if (i < 0) this.#data.logins.push(item); else this.#data.logins[i] = item;
+    }
+    for (const [itemId, v] of cards) {
+      const old = this.card(itemId); if (!v) { this.#data.cards = this.#data.cards.filter((c) => c.id !== itemId); continue; }
+      const twin = !old && this.#data.cards.find((c) => c.number === v.number); if (twin) this.#data.cards = this.#data.cards.filter((c) => c !== twin);
+      const from = old ?? twin, item = { id: itemId, label: v.label, holder: v.holder, postal: v.postal ?? '', number: v.number, exp: v.exp, cvc: v.cvc ?? '', origins: from?.origins ?? [], seen: from?.seen ?? [], updated: Date.now() }, i = this.#data.cards.findIndex((c) => c.id === itemId); if (i < 0) this.#data.cards.push(item); else this.#data.cards[i] = item;
+    }
+    this.#save();
+  }
   /** Swaps the current password with the one it replaced. */
   restoreLogin(itemId) { const l = this.login(itemId); if (!l?.past?.length) throw new Error('There is no earlier password.'); return this.saveLogin({ ...l, password: l.past[0].password }); }
   setCardSites(cardId, origins, seen = null) {

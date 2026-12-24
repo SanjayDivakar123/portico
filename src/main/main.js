@@ -19,6 +19,8 @@ import { Bookmarks } from '../core/bookmarks.js';
 import { Offers } from '../core/offers.js';
 import { Leases } from '../core/leases.js';
 import { Extensions } from './extensions.js';
+import { Sync } from '../core/sync.js';
+import { syncData } from './syncdata.js';
 import { Updater } from '../core/update.js';
 import { FEED, KEYS, BUNDLE_ID, TEAM } from '../core/release.js';
 import CHANGES from '../core/changes.json' with { type: 'json' };
@@ -45,7 +47,7 @@ process.on('uncaughtException', (e) => {
   try { const f = path.join(app.getPath('userData'), 'errors.log'); if (fs.existsSync(f) && fs.statSync(f).size > 200_000) fs.rmSync(f); fs.appendFileSync(f, `${new Date().toISOString()} ${app.getVersion()} ${e?.name} ${e?.code ?? ''}\n${at}\n`, { mode: 0o600 }); } catch {}
 });
 
-let importer, imported = null, bookmarks, leases, updater, extensions;
+let importer, imported = null, bookmarks, leases, updater, extensions, sync;
 let win, shellView, overlayView, peekView, peek, browser, driver, vault, registry, audit, broker, tasks, activity, server, redactor;
 let overlay = { mode: null }, pagePrompts = [], offers, find = null, remoteError = null, connectorPath, quitting = false;
 
@@ -107,6 +109,9 @@ const start = async () => {
   connectorPath = path.join(dir, 'connector/portico-agent.mjs');
   fs.mkdirSync(path.dirname(connectorPath), { recursive: true }); fs.copyFileSync(connectorSource, connectorPath);
   server = new AgentServer({ registry, tasks, activity, broker, driver, redactor, dir, connectorFile: connectorSource });
+  sync = server.sync = new Sync({ file: path.join(dir, 'sync.json'), vault, name: nodeOs.hostname().replace(/\.(local|lan|home|ts\.net).*$/, '').replace(/-/g, ' '), data: syncData({ browser, bookmarks, vault, extensions, searches: SEARCH }) });
+  if (browser.first && sync.active) sync.restore();
+  sync.addListener('change', push); let soon = null; const look = () => { soon ??= setTimeout(() => { soon = null; if (!quitting) try { sync.scan(); } catch (e) { console.error(e); } }, 1500); }; for (const e of [browser, bookmarks, vault, extensions]) e.on('change', look);
   await server.start().catch((e) => { remoteError = `Agents cannot connect: ${e.message}`; });
   if (browser.settings.remote) await setRemote(browser.settings.remote).catch(() => {});
 
@@ -150,7 +155,7 @@ const start = async () => {
 
   win.on('resize', () => browser.layout());
   for (const e of ['resized', 'moved']) win.on(e, () => { if (!win.isFullScreen()) { browser.ui.bounds = win.getBounds(); browser.changed(); } });
-  win.on('close', () => { quitting = true; vault.lock(); browser.trySave(); });
+  win.on('close', () => { quitting = true; try { sync.scan(); } catch {} sync.stop(); vault.lock(); browser.trySave(); });
   win.on('closed', () => app.quit());
   for (const e of ['enter-full-screen', 'leave-full-screen']) win.on(e, () => { peek.sync(); push(); });
   nativeTheme.on('updated', () => win.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#1b201e' : '#dde5e0'));
@@ -161,7 +166,7 @@ const start = async () => {
   if (extensions.items.some((x) => x.enabled)) await Promise.race([Promise.all(browser.spaces.map((s) => extensions.attach(browser.session(s)))), new Promise((r) => setTimeout(r, 4000))]);
   if (browser.active) browser.activate(browser.active.id); else browser.layout();
   ready = true; for (const u of waitingUrls.splice(0)) openUrl(u);
-  updater.started(); updater.schedule(); extensions.schedule();
+  updater.started(); updater.schedule(); extensions.schedule(); sync.start(); powerMonitor.on('resume', () => sync.nudge());
 };
 
 // ---- web sessions
@@ -233,7 +238,7 @@ function state() {
     vault: { exists: vault.exists, unlocked: vault.unlocked, here: vault.unlocked && b.active ? vault.logins().filter((l) => driver.loginOrigins(b.active.id).includes(l.origin)).length : 0 },
     agents: registry.list().map(({ tokenHash, hint, ...a }) => ({ ...a, busy: activity.current().some((x) => x.agentId === a.id), hint, grant: vault.unlocked ? vault.grant(tokenHash) : null })),
     pairing: registry.pendingCode, remote: { address: server.remote ?? null, error: remoteError, port: server.port },
-    tasks: tasks.list().slice(-60).reverse(), version: app.getVersion(), update: updater.state(), extensions: extensions.list(), toolbar: extensions.toolbar(), storeOffer: storeOffer(), changes: CHANGES[app.getVersion()] ?? [], first: browser.first, bookmarks: { count: bookmarks.items.length, here: !!b.active && bookmarks.has(b.active.url) },
+    tasks: tasks.list().slice(-60).reverse(), version: app.getVersion(), update: updater.state(), sync: sync.view(), elsewhere: Object.entries(browser.settings.syncedExtensions ?? {}).filter(([i]) => !extensions.get(i)).map(([i, name]) => ({ id: i, name })), extensions: extensions.list(), toolbar: extensions.toolbar(), storeOffer: storeOffer(), changes: CHANGES[app.getVersion()] ?? [], first: browser.first, bookmarks: { count: bookmarks.items.length, here: !!b.active && bookmarks.has(b.active.url) },
   };
 }
 const overlayState = (s) => ({ ...s, overlay, prompts: [...broker.prompts(), ...pagePrompts.map(({ answer, ...p }) => p)] });
@@ -248,7 +253,7 @@ const openOverlay = (o) => { overlay = { ...o, n: Date.now() }; showOverlay(); }
 
 const COMMANDS = () => [
   ['New Space', 'space new', () => openOverlay({ mode: 'space' })], ['Split View with New Tab', 'split', () => splitNew()], ['Leave Split View', 'unsplit split', () => browser.unsplit(), !!browser.splitOf(browser.space.active)],
-  ['Send a Task to an Agent', 'task agent', () => api.panel(true)], ['Agents', 'agent pair mcp settings', () => api.view('agents')], ['Passwords and Cards', 'vault passwords cards settings', () => api.view('vault')], ['Vault Activity', 'audit log settings', () => api.view('activity')], ['Check for Updates', 'update version new', () => { api.view('updates'); if (updater.state().status !== 'ready') api.updateCheck().catch(() => {}); }], ['Extensions', 'extensions add-ons chrome web store', () => api.view('extensions')], ['Settings', 'preferences general', () => api.view('general')],
+  ['Send a Task to an Agent', 'task agent', () => api.panel(true)], ['Agents', 'agent pair mcp settings', () => api.view('agents')], ['Passwords and Cards', 'vault passwords cards settings', () => api.view('vault')], ['Vault Activity', 'audit log settings', () => api.view('activity')], ['Check for Updates', 'update version new', () => { api.view('updates'); if (updater.state().status !== 'ready') api.updateCheck().catch(() => {}); }], ['Extensions', 'extensions add-ons chrome web store', () => api.view('extensions')], ['Sync', 'sync other mac devices', () => api.view('sync')], ['Settings', 'preferences general', () => api.view('general')],
   ['Stop All Agents', 'stop agent', () => activity.stop(), registry.list().length > 0], ['Lock Vault', 'lock vault', () => vault.lock(), vault.unlocked], ['Pin or Unpin Tab', 'pin unpin', () => browser.active && browser.move(browser.active.id, { pinned: !browser.active.pinned }), !!browser.active],
   ['Bookmark This Page', 'bookmark save', () => api.bookmarkPage(), !!browser.active], ['Bookmarks', 'bookmarks', () => api.view('bookmarks')], ['Import from Another Browser', 'import arc chrome firefox safari edge brave', () => api.view('import')],
   ['Clear Today Tabs', 'clear archive', () => browser.clearToday()], ['Reopen Closed Tab', 'reopen archive', () => browser.reopen(), browser.archive.length > 0], ['Hide or Show Sidebar', 'sidebar', () => api.toggleSidebar()],
@@ -299,7 +304,7 @@ const api = {
   sidebar: (w) => { browser.ui.sidebar = Math.round(Math.min(420, Math.max(210, +w))); browser.layout(); }, toggleSidebar: () => { browser.ui.hidden = !browser.ui.hidden; peek.sync({ hint: true }); browser.layout(); },
   peekHold: (why, on) => { if (!peek.open) return; if (on) peek.hold.add(String(why)); else peek.hold.delete(String(why)); },
   panel: (on) => { browser.ui.panel = on ?? !browser.ui.panel; browser.layout(); if (browser.ui.panel) { shellView.webContents.focus(); shellView.webContents.send('focus-task'); } },
-  view: (v) => { browser.ui.view = ['page', 'agents', 'vault', 'bookmarks', 'import', 'activity', 'updates', 'extensions', 'general'].includes(v) ? v : 'page'; browser.layout(); browser.focusPage(); },
+  view: (v) => { browser.ui.view = ['page', 'agents', 'vault', 'bookmarks', 'import', 'activity', 'updates', 'extensions', 'sync', 'general'].includes(v) ? v : 'page'; browser.layout(); browser.focusPage(); },
   find: (text, opts = {}) => {
     const wc = browser.active?.view?.webContents; if (!wc) return;
     if (text === null) { find = null; wc.stopFindInPage('keepSelection'); strips(); browser.focusPage(); return; }
@@ -383,8 +388,11 @@ const api = {
   // extensions. No agent tool leads here.
   extensionPrepare: (text) => extensions.prepare(text), extensionAdd: () => extensions.add(), extensionDrop: () => { extensions.drop(); overlay = { mode: null }; showOverlay(); },
   extensionFolder: async () => { const r = await dialog.showOpenDialog(win, { message: 'Choose the folder of an unpacked extension', properties: ['openDirectory'] }); if (!r.canceled) extensions.prepareFolder(r.filePaths[0]); },
-  extensionEnable: (i, on) => extensions.enable(i, on), extensionRemove: (i) => extensions.remove(i), extensionOptions: (i) => extensions.options(i), extensionUpdate: () => extensions.update(), extensionClick: (i, rect) => extensions.click(i, rect),
+  extensionEnable: (i, on) => extensions.enable(i, on), extensionRemove: (i) => { extensions.remove(i); if (browser.settings.syncedExtensions) delete browser.settings.syncedExtensions[i]; }, extensionOptions: (i) => extensions.options(i), extensionUpdate: () => extensions.update(), extensionClick: (i, rect) => extensions.click(i, rect),
   extensionMenu: (i) => { const x = extensions.get(i); if (x) browser.pop(Menu.buildFromTemplate([{ label: x.name, enabled: false }, { type: 'separator' }, { label: 'Options', enabled: !!x.options, click: () => extensions.options(i) }, { label: 'Turn Off', click: () => extensions.enable(i, false) }, { label: 'Manage Extensions', click: () => api.view('extensions') }])); },
+  // sync with your own Macs
+  syncCode: (address) => { if (address !== server.remote) throw new Error('Turn on connections on that address first.'); const c = sync.createCode(); return { link: `portico-sync://${address}:${server.port + 1}?code=${c.code}&pin=${Buffer.from(server.identity.pin, 'base64').toString('base64url')}`, expires: c.expires }; },
+  syncCancel: () => sync.cancelCode(), syncJoin: (link) => sync.join(link), syncRemove: (d) => sync.remove(d), syncNow: () => sync.nudge(), syncSet: (k, v) => sync.set(k, v),
   // updates
   updateCheck: () => updater.check({ manual: true }), updateDownload: () => updater.download(),
   updateInstall: async () => { await updater.install(profile ? [`--profile-dir=${path.resolve(profile)}`] : []); app.quit(); },
