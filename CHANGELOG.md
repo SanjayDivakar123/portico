@@ -1,12 +1,41 @@
 # Changelog
 
-## 0.2.0
+## 0.5.0
 
+- Added: an agent can work on several tasks at once, 1 to 10, 3 by default. Each task runs in its own process with its own tabs, approvals, progress and Stop.
+- Added: `portico-agent.mjs update` fetches the browser's own copy of the connector over the paired connection.
+- Two tasks cannot type into the same tab at once; the second one is told to wait or open its own.
+- A task whose connector was restarted is marked as failed instead of staying "Working" forever.
+- Connectors from before 0.5.0 still work, one task at a time.
+
+## 0.4.0
+
+- Fix: one failed write to the profile folder could freeze the whole browser behind an error dialog. It now tries again, tells you in the sidebar if tabs cannot be saved, and keeps running.
+- Added: agents can save logins (`save_login`), with their own permission per agent: Off, Ask every time or Allow. Off by default and independent of filling and reading. Changing an existing login always asks.
+- Added: Undo Change for a replaced password.
+- Saved passwords are removed from stored task text, progress and results.
+- Errors about missing permissions name the switch and where to find it.
+
+## 0.3.0
+
+- Fix: the offer to save a password never appeared after pressing Next, on pages without a form, or before a vault existed. It now covers two-step sign-ins, script-driven buttons, Enter, single-page sites, shadow DOM and same-site sign-in frames, and stays through the redirects after signing in.
+- Added: the offer can set up or unlock the vault and then saves without retyping.
+- Added: Update when a password changed. The old one is kept with the login.
+- Added: Never for This Site.
+- Saved logins can be filled inside a sign-in frame of the same site. Agent screenshots now mask secret fields inside frames too.
+
+## 0.2.1
+
+- Portico is signed with a Developer ID and notarized by Apple.
 - Added: Portico updates itself. Signed updates, progress, Check Now, an off switch, and the old version comes back if a new one does not start.
 - Added: import from Arc, Chrome, Firefox, Safari, Edge, Brave, Vivaldi, Opera and Chromium.
 - Added: with the sidebar hidden, moving the pointer to the window's left edge slides it in.
 - Added: bookmarks, and folders for pinned tabs.
 - Fix: an agent's tag stayed on a tab after the agent was done with it. Its access to the tab now ends too.
+
+## 0.2.0
+
+- Withdrawn within minutes, before anyone downloaded it: it was not notarized. 0.2.1 replaces it.
 
 ## 0.1.0
 

@@ -10,11 +10,15 @@ Completely free and open source, under the [MIT License](LICENSE).
 
 1. Download the zip from [Releases](https://github.com/SanjayDivakar123/portico/releases) (Apple chip, macOS 13 or newer) and unzip it.
 2. Drag Portico to Applications.
-3. It is **not notarized by Apple**, so macOS blocks the first start. Open System Settings, Privacy & Security, scroll down and press **Open Anyway**.
+3. Open it. Releases are signed with a Developer ID and notarized by Apple.
 
-After that it updates itself: Settings, **Updates**. It checks every few hours, downloads in the background and restarts only when you say so. You can turn that off. Each update is signed with the project's own key, and the app refuses one that is altered or older. If a new version does not start, the old one is put back.
+After that it updates itself: Settings, **Updates**. It checks every few hours, downloads in the background and restarts only when you say so. You can turn that off. Each update is signed with the project's own key and by Apple Developer ID, and the app refuses one that is altered or older. If a new version does not start, the old one is put back.
 
-Upgrading keeps your spaces, tabs, vault, agents and tasks. macOS may ask again for permissions such as the camera or local network, because the app has no Apple signature.
+Upgrading keeps your spaces, tabs, vault, agents and tasks.
+
+## Saving passwords
+
+After you sign in somewhere, Portico offers to save the password in its encrypted vault, or to update it. The first time, it helps you set the vault up. Choose **Never for This Site** to stop it on one site.
 
 ## Coming from another browser
 
@@ -33,7 +37,13 @@ The command then prints two lines for that computer:
 | Let Claude Code use the browser | `claude mcp add --scope user portico -- node "<path>/portico-agent.mjs" mcp` |
 | Have an agent do tasks you send from the browser | `node "<path>/portico-agent.mjs" listen --agent claude` |
 
-The second one must stay running. It starts Claude Code for each task, with the browser tools and nothing else (no shell, no files).
+The second one must stay running. It can do several tasks at once, each in its own process: set how many under Agents. It starts Claude Code for each task, with the browser tools and nothing else (no shell, no files).
+
+**Updating the connector:** after a browser update, run `node portico-agent.mjs update` on the agent's computer and start `listen` again. No new pairing. On this Mac the browser updates the file itself, so only restart `listen`. Connectors from before 0.5.0 have no `update` command; replace the file once, in its folder:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/SanjayDivakar123/portico/main/connector/portico-agent.mjs -o portico-agent.mjs
+```
 
 **OpenClaw or another MCP app:** add a stdio server with command `node` and arguments `<path>/portico-agent.mjs`, `mcp`.
 
@@ -51,6 +61,7 @@ Set per agent, under Agents:
 | Passwords | Off / Ask every time / Allow | Off |
 | Cards | Off / Ask every time / Allow | Off |
 | See the actual password or card number | Off / Ask every time / Allow | Off |
+| Save new passwords | Off / Ask every time / Allow | Off |
 
 - With **Allow** or **Ask**, the browser fills the page. The agent is told which fields were filled, not the values.
 - A password only fills on the exact site it was saved for.
@@ -77,7 +88,7 @@ npm ci
 npm start                 # add -- --profile-dir=/tmp/x for a throwaway profile
 npm test                  # vault, permissions, pairing, server
 npm run e2e               # the real app with a real MCP client (opens a window); more in test/e2e
-npm run package           # dist/Portico.app, ad-hoc signed
+npm run package           # dist/Portico.app. Signed and notarized only if the variables in scripts/package.mjs are set
 ```
 
 Design: [docs/DECISIONS.md](docs/DECISIONS.md) · [docs/SECURITY.md](docs/SECURITY.md) · [docs/RELAY.md](docs/RELAY.md)

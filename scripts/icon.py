@@ -1,4 +1,4 @@
-"""Draws the placeholder icon (an open archway). Own artwork, no third-party assets."""
+"""Draws the icon (an open archway). Own artwork, no third-party assets."""
 import subprocess, sys, tempfile, pathlib
 from PIL import Image, ImageDraw
 N = 2048; im = Image.new('RGBA', (N, N), (0, 0, 0, 0)); d = ImageDraw.Draw(im)

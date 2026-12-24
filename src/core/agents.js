@@ -66,6 +66,8 @@ export class AgentRegistry extends EventEmitter {
     if (!a) throw new Error('No such agent.');
     if (patch.tabs !== undefined) { if (!['own', 'all'].includes(patch.tabs)) throw new Error('Bad value.'); a.tabs = patch.tabs; }
     if (patch.paused !== undefined) a.paused = !!patch.paused;
+    if (patch.parallel !== undefined) { if (!Number.isInteger(patch.parallel) || patch.parallel < 1 || patch.parallel > 10) throw new Error('Choose 1 to 10.'); a.parallel = patch.parallel; }
+    if (patch.connector !== undefined) a.connector = patch.connector;
     if (patch.hint) a.hint = patch.hint;
     if (patch.name) a.name = String(patch.name).replace(/[\p{C}]/gu, '').trim().slice(0, 40) || a.name;
     this.#save();

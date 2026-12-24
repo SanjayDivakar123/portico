@@ -1,0 +1,47 @@
+import test from 'node:test'; import assert from 'node:assert/strict'; import fs from 'node:fs'; import path from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'; import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { world, serve, code, PASS, SECRET } from './helpers.js'; import { Broker } from '../../src/core/broker.js'; import { Vault } from '../../src/core/vault.js';
+const NEW = { site: 'https://new.example', username: 'me@example.com', password: 'fake-New-pw-1' }, soon = (ms = 20) => new Promise((r) => setTimeout(r, ms));
+const setup = async (level, o = {}) => { const w = await world({ wait: 60, ...o }); w.broker.tasks = w.tasks; const { agent, token } = w.pair(); const set = (l) => { w.vault.setGrant(agent.tokenHash, 'passwords', 'save', l); w.registry.update(agent.id, { hint: { passwords: 'off', cards: 'off', save: l } }); }; if (level) set(level); return { ...w, agent, token, set, find: (s = NEW.site) => w.vault.logins().filter((l) => l.origin === s), pw: (l) => w.vault.login(l.id).password, p: () => w.broker.prompts()[0] }; };
+
+for (const access of ['off', 'ask', 'allow']) for (const reveal of ['off', 'allow']) for (const save of ['off', 'ask', 'allow']) test(`matrix fill=${access} reveal=${reveal} save=${save}`, async () => {
+  const w = await setup(); w.vault.setGrant(w.agent.tokenHash, 'passwords', 'access', access); w.vault.setGrant(w.agent.tokenHash, 'passwords', 'reveal', reveal); w.vault.setGrant(w.agent.tokenHash, 'passwords', 'save', save); const r = w.broker.save(w.agent, [NEW]);
+  if (save === 'off') { await assert.rejects(r, (e) => e.code === 'not_allowed' && /"Tester" and set "Save new passwords"/.test(e.message)); assert.equal(w.find().length, 0); return; }
+  if (save === 'ask') { r.catch(() => {}); await soon(); assert.equal(w.find().length, 0); w.broker.decide(w.p().id, true); } assert.match((await r)[0], /new\.example me@example\.com: Saved/); assert.equal(w.pw(w.find()[0]), NEW.password);
+  const page = w.page(NEW.site), id = w.find()[0].id; if (access === 'off') { await assert.rejects(w.broker.fill(w.agent, 'login', id, page), code('not_allowed')); await assert.rejects(w.broker.reveal(w.agent, 'login', id, 'password'), code('not_allowed')); await assert.rejects(w.broker.list(w.agent, 'login', NEW.site), code('not_allowed')); }
+});
+test('changing a saved login always asks, even with Allow, says so, and keeps the old one', async () => {
+  const w = await setup('allow'), r = w.broker.save(w.agent, [{ site: 'shop.example', username: 'FAKE@example.com', password: 'fake-Changed-1' }]); await soon(); assert.equal(w.p().items[0].change, true); assert.equal(w.pw(w.vault.login(w.login)), SECRET); w.broker.decide(w.p().id, true); assert.match((await r)[0], /Changed/);
+  const l = w.vault.login(w.login); assert.equal(l.password, 'fake-Changed-1'); assert.equal(l.past[0].password, SECRET); w.vault.restoreLogin(w.login); assert.equal(w.vault.login(w.login).password, SECRET); assert.equal(w.vault.login(w.login).past[0].password, 'fake-Changed-1');
+});
+test('guessing the saved password looks the same as changing it', async () => { const w = await setup('allow'), r = w.broker.save(w.agent, [{ site: 'https://shop.example', username: 'fake@example.com', password: SECRET }]); await assert.rejects(r, code('waiting_for_user')); assert.equal(w.p().items[0].change, true); });
+test('several in one list, some left out; nothing secret in the prompt; later calls join the list', async () => {
+  const w = await setup('ask', { wait: 400 }), many = [1, 2, 3].map((n) => ({ ...NEW, username: `u${n}`, password: `fake-many-${n}` })), r = w.broker.save(w.agent, many), r2 = w.broker.save(w.agent, [{ ...NEW, username: 'u4', password: 'fake-many-4' }]); await soon(); assert.equal(w.broker.prompts().length, 1); const p = w.p(); assert.equal(p.items.length, 4); assert.ok(!JSON.stringify(p).includes('fake-many')); assert.equal(w.broker.peek(p.id, 2), 'fake-many-2');
+  w.broker.decide(p.id, true, { keep: [1, 3, 4] }); assert.deepEqual((await r).map((l) => /Saved/.test(l)), [true, false, true]); assert.match((await r2)[0], /Saved/); assert.equal(w.find().length, 3); assert.equal(w.broker.peek(p.id, 2), '');
+});
+test('answer between two calls counts once; no means no', async () => {
+  const w = await setup('ask'); await assert.rejects(w.broker.save(w.agent, [NEW]), code('waiting_for_user')); w.broker.decide(w.p().id, true); assert.equal(w.find().length, 1); assert.match((await w.broker.save(w.agent, [NEW]))[0], /Saved/); assert.equal(w.broker.prompts().length, 0);
+  const x = { ...NEW, username: 'no' }; await assert.rejects(w.broker.save(w.agent, [x]), code('waiting_for_user')); w.broker.decide(w.p().id, false); await assert.rejects(w.broker.save(w.agent, [x]), code('denied')); assert.equal(w.broker.prompts().length, 0); assert.equal(w.find().length, 1);
+});
+test('turned off, removed or locked while the question is open', async () => {
+  for (const how of ['off', 'revoke', 'stop']) { const w = await setup('ask', { wait: 500 }), r = w.broker.save(w.agent, [NEW]); r.catch(() => {}); await soon(); const id = w.p().id; if (how === 'off') w.set('off'); if (how === 'revoke') w.registry.revoke(w.agent.id); if (how === 'stop') w.broker.dropAgent(w.agent.id); w.broker.decide(id, true); await assert.rejects(r); assert.equal(w.find().length, 0, how); }
+  const w = await setup('ask', { wait: 500 }), r = w.broker.save(w.agent, [NEW]); await soon(); w.vault.lock(); assert.throws(() => w.broker.decide(w.p().id, true), /Unlock/); await w.vault.unlock(PASS); w.broker.decide(w.p().id, true); await r; assert.equal(w.find().length, 1);
+});
+test('locked vault asks to unlock only with permission; no vault gives plain advice', async () => {
+  const w = await setup('allow', { wait: 500 }); w.vault.lock(); const r = w.broker.save(w.agent, [NEW]); await soon(); assert.equal(w.p().type, 'unlock'); await w.vault.unlock(PASS); await r; assert.equal(w.find().length, 1); w.set('off'); w.vault.lock(); await assert.rejects(w.broker.save(w.agent, [NEW]), code('not_allowed')); assert.equal(w.broker.prompts().length, 0);
+  const b = new Broker({ ...w, vault: new Vault(path.join(w.dir, 'none.json')) }); await assert.rejects(b.save(w.agent, [NEW]), (e) => e.code === 'no_vault' && /Passwords and Cards/.test(e.message));
+});
+test('only exact https sites, and sane values', async () => {
+  const w = await setup('allow'); for (const site of ['http://new.example', 'ftp://new.example', 'javascript:1', 'https://u:p@new.example', 'https://*.example', 'localhost', 'http://127.0.0.1:1', '', 'new example', 'file:///etc/passwd', 'portico-ui://app']) await assert.rejects(w.broker.save(w.agent, [{ ...NEW, site }]), code('bad_site'), site);
+  for (const password of ['', 'a\nb', 'x'.repeat(2001)]) await assert.rejects(w.broker.save(w.agent, [{ ...NEW, password }]), code('bad_password')); await assert.rejects(w.broker.save(w.agent, [{ ...NEW, username: 'a\u202eb' }]), code('bad_username')); await assert.rejects(w.broker.save(w.agent, [NEW, { ...NEW, site: 'http://bad.example' }]), code('bad_site')); assert.equal(w.find().length, 0, 'all or nothing on bad input');
+  await w.broker.save(w.agent, [{ ...NEW, site: 'new.example/login?x=1' }]); assert.equal(w.find()[0].origin, 'https://new.example');
+});
+test('editing agents.json does not grant saving', async () => { const w = await setup(); w.registry.update(w.agent.id, { hint: { passwords: 'off', cards: 'off', save: 'allow' } }); await assert.rejects(w.broker.save(w.agent, [NEW]), code('not_allowed')); });
+test('over the real server: the password leaves the stored task, and no tool can approve or grant', async () => {
+  const w = await setup('allow'), { server } = await serve(w), c = new Client({ name: 't', version: '1' }); await c.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${server.port}/mcp`), { requestInit: { headers: { authorization: `Bearer ${w.token}` } } })); const call = async (name, a = {}) => (await c.callTool({ name, arguments: a })).content[0].text;
+  try {
+    w.tasks.create(w.agent.id, `Add my login for new.example: me@example.com / ${NEW.password}`); const t = JSON.parse(await call('wait_for_task', { seconds: 1 })); assert.ok(t.task.includes(NEW.password)); await call('update_task', { task_id: t.task_id, text: `Saving ${NEW.password}` }); assert.match(await call('save_login', { ...NEW }), /Saved/); await call('finish_task', { task_id: t.task_id, result: `Saved ${NEW.password}` });
+    const file = fs.readFileSync(path.join(w.dir, 'tasks.json'), 'utf8'); assert.ok(!file.includes(NEW.password)); assert.match(file, /hidden secret/); assert.ok(!fs.readFileSync(w.audit.file, 'utf8').includes(NEW.password)); const names = (await c.listTools()).tools.map((x) => x.name); assert.ok(names.includes('save_login')); assert.ok(!names.some((n) => /grant|approve|answer|permission|setting|delete|remove|unlock/.test(n)), names.join());
+    w.set('ask'); const r = call('save_login', { ...NEW, username: 'other' }); await soon(40); for (const tool of ['answer', 'approve', 'grant', 'peekSave']) { const x = await c.callTool({ name: tool, arguments: { id: w.p().id } }).catch((e) => ({ isError: true, e })); assert.ok(x.isError); } assert.match(await r, /^waiting_for_user/); assert.equal(w.find().length, 1);
+  } finally { await c.close(); await server.stop(); }
+});

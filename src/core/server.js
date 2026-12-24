@@ -120,6 +120,7 @@ export class AgentServer extends EventEmitter {
     const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
     const agent = token && this.registry.authenticate(token, addr);
     if (!agent) return this.#send(res, 401, { error: 'unauthorized' }, { 'www-authenticate': 'Bearer' });
+    if (url === '/connector' && req.method === 'GET') { res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' }); return res.end(fs.readFileSync(this.connectorFile)); } // for updating it without pairing again
     if (url !== '/mcp') return this.#send(res, 404, { error: 'not_found' });
     if (req.method !== 'POST') return this.#send(res, 405, { error: 'method_not_allowed' }, { allow: 'POST' });
 
@@ -130,7 +131,10 @@ export class AgentServer extends EventEmitter {
     const live = this.#live.get(agent.id) ?? new Set();
     this.#live.set(agent.id, live); live.add(res);
     const gone = new AbortController();
-    const mcp = buildMcpServer({ agent, gone: gone.signal, ...this });
+    const head = (n, re) => (re.test(req.headers[n] ?? '') ? req.headers[n] : null);
+    // Which of its tasks the agent is working on, as told by the connector. tools.js checks that it is really one of them.
+    const via = { taskId: req.headers['x-portico-task'] === undefined ? null : head('x-portico-task', /^task_[0-9a-f]{4,40}$/) ?? 'none', listener: head('x-portico-listener', /^[\w-]{8,60}$/), version: +(head('x-portico-connector', /^\d{1,4}$/) ?? 1) };
+    const mcp = buildMcpServer({ agent, via, gone: gone.signal, ...this });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => { live.delete(res); if (!res.writableFinished) gone.abort(); transport.close(); mcp.close(); });
     await mcp.connect(transport);

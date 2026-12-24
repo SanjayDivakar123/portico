@@ -25,18 +25,23 @@ export class Tasks extends EventEmitter {
     if (!t || t.agentId !== agentId) throw new AgentError('not_found', 'You have no task with that id.');
     return t;
   }
-  async next(agentId, waitMs, signal) {
+  running(agentId) { return this.#tasks.filter((t) => t.agentId === agentId && t.status === 'running'); }
+  /**
+   * Hands out the oldest waiting task. `listener` is the id of a connector that can work on several at once; `limit` says how
+   * many. Without one (older connectors, plain MCP clients) tasks are not told apart, and the caller asks when it is free.
+   */
+  async next(agentId, waitMs, signal, { listener = null, limit = () => Infinity } = {}) {
     const until = Date.now() + waitMs;
     for (;;) {
       if (signal?.aborted) throw new AgentError('stopped', 'Stopped.');
-      const t = this.#tasks.find((x) => x.agentId === agentId && x.status === 'queued');
-      if (t) { t.status = 'running'; t.started = Date.now(); this.#changed(); return t; }
+      const t = this.#tasks.find((x) => x.agentId === agentId && x.status === 'queued'), full = listener && this.running(agentId).length >= limit();
+      if (t && !full) { t.status = 'running'; t.started = Date.now(); if (listener) t.listener = listener; this.#changed(); return t; }
       const left = until - Date.now();
       if (left <= 0) return null;
       await new Promise((resolve) => {
-        const done = () => { clearTimeout(timer); this.off('queued', done); signal?.removeEventListener('abort', done); resolve(); };
+        const done = () => { clearTimeout(timer); this.off('queued', done); this.off('change', done); signal?.removeEventListener('abort', done); resolve(); };
         const timer = setTimeout(done, left);
-        this.on('queued', done); signal?.addEventListener('abort', done);
+        this.on('queued', done); if (full) this.on('change', done); signal?.addEventListener('abort', done);
       });
     }
   }
@@ -55,11 +60,27 @@ export class Tasks extends EventEmitter {
     this.#changed();
     return t;
   }
+  /** Calls and connectors that show signs of life, by listener id. Kept in memory: after a restart everyone gets a fresh start. */
+  #seen = new Map(); #since = Date.now();
+  heard(listener) { if (listener) this.#seen.set(listener, Date.now()); }
+  /** A connector was started again: whatever its predecessor was doing died with it. */
+  replaced(agentId, listener, quiet = 15_000) {
+    let n = 0;
+    for (const t of this.#tasks) if (t.agentId === agentId && t.status === 'running' && t.listener && t.listener !== listener && Date.now() - (this.#seen.get(t.listener) ?? this.#since) > quiet) { t.status = 'failed'; t.result = 'The connector on the agent’s computer was restarted while it worked on this. Send the task again.'; t.ended = Date.now(); n++; }
+    if (n) this.#changed();
+  }
   stop(filter) {
     let n = 0;
     for (const t of this.#tasks) if (OPEN.has(t.status) && filter(t)) { t.status = 'stopped'; t.ended = Date.now(); n++; }
     if (n) this.#changed();
   }
+  /** Takes a saved password out of the stored text of every task. */
+  redact(clean) {
+    let hit = false; const fix = (s) => { const c = s && clean(s); if (c !== s) hit = true; return c; };
+    for (const t of this.#tasks) { t.text = fix(t.text); t.result = fix(t.result); for (const p of t.progress) p.text = fix(p.text); }
+    if (hit) this.#changed();
+  }
   remove(taskId) { this.#tasks = this.#tasks.filter((t) => t.id !== taskId || OPEN.has(t.status)); this.#changed(); }
-  openTabFor(agentId, tabId) { return this.#tasks.some((t) => t.agentId === agentId && t.tab?.id === tabId && OPEN.has(t.status)); }
+  /** Was this tab shared in an open task? With a task id only that task counts, without one only tasks that are not worked on separately. */
+  openTabFor(agentId, tabId, taskId = null) { return this.#tasks.some((t) => t.agentId === agentId && t.tab?.id === tabId && OPEN.has(t.status) && (taskId ? t.id === taskId : !t.listener)); }
 }

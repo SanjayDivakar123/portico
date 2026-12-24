@@ -1,6 +1,7 @@
 // Tiny real app bundles, signed like the real one, for testing updates.
 import fs from 'node:fs'; import path from 'node:path'; import crypto from 'node:crypto'; import { execFileSync } from 'node:child_process';
-export const ID = 'app.portico.placeholder';
+import { BUNDLE_ID } from '../src/core/release.js';
+export const ID = BUNDLE_ID;
 
 /** A tiny real app: it says it started, unless it is broken, and keeps running for a moment. */
 export function make(dir, version, { id = ID, broken = false, pad = 0 } = {}) {

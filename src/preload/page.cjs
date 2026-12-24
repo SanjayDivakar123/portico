@@ -100,13 +100,13 @@ function type({ ref, text, append }) {
   const native = ['input', 'textarea'].includes(el.localName);
   if (!native && !el.isContentEditable) throw new Error('That element is not a text field.');
   if (native && ['checkbox', 'radio', 'file', 'submit', 'button'].includes(el.type)) throw new Error('That element does not take text.');
-  if (native && /^(date|time|month|week|datetime-local|color|range|number)$/.test(el.type)) { setValue(el, text); return true; }
+  if (native && /^(date|time|month|week|datetime-local|color|range|number)$/.test(el.type)) { setValue(el, text); wrote(el, 'agent'); return true; }
   const doc = el.ownerDocument;
   if (native) { if (append) { try { el.setSelectionRange(el.value.length, el.value.length); } catch {} } else el.select(); }
   else { const s = doc.getSelection(); s.selectAllChildren(el); if (append) s.collapseToEnd(); }
   const want = native ? (append ? el.value : '') + text : null;
-  if (text === '') doc.execCommand('delete'); else doc.execCommand('insertText', false, text);
-  if (native && want && el.value === '') setValue(el, want); // editing command refused by the page
+  agentTyping = true; try { if (text === '') doc.execCommand('delete'); else doc.execCommand('insertText', false, text); } finally { agentTyping = false; }
+  if (native && want && el.value === '') setValue(el, want); if (native) wrote(el, 'agent'); // editing command refused by the page
   return true;
 }
 function select({ ref, option }) {
@@ -133,8 +133,8 @@ function cardField(el) {
   return null;
 }
 function fill({ origin, kind, data }) {
-  if (location.origin !== origin || window.top !== window) throw new Error('wrong_site');
-  const put = (el, v) => { if (!v) return false; guarded.add(new WeakRef(el)); setValue(el, v); return true; };
+  if (location.origin !== origin) throw new Error('wrong_site'); // the main process picked this frame and checked the page around it
+  const put = (el, v) => { if (!v) return false; guarded.add(new WeakRef(el)); setValue(el, v); wrote(el, 'vault'); return true; };
   const done = [], all = fields();
   const leaves = (el) => { const a = el.form?.getAttribute('action'); if (!a) return false; try { return new URL(a, location.href).protocol === 'http:' && location.protocol === 'https:'; } catch { return true; } };
   if (kind === 'login') {
@@ -179,6 +179,7 @@ const pageText = () => `${document.body?.innerText ?? ''}\n${deep(document).filt
 const OPS = {
   read: readPage, locate: (a) => locate(a.ref), type, select, fill, mask: (a) => mask(a.on),
   clickNode: (a) => { get(a.ref).click(); return true; },
+  loginState: () => { const pws = fields().filter((e) => e.type === 'password' && isPassword(e)); return { password: pws.length > 0, empty: pws.length > 0 && pws.every((e) => !e.value), error: says(pws[0]) }; },
   hasText: (a) => (document.body?.innerText ?? '').toLowerCase().includes(a.text.toLowerCase()),
   scroll: (a) => { const h = innerHeight * 0.85; const el = document.scrollingElement; if (a.direction === 'top') el.scrollTo(0, 0); else if (a.direction === 'bottom') el.scrollTo(0, el.scrollHeight); else scrollBy({ top: a.direction === 'up' ? -h : h, behavior: 'instant' }); return { at: Math.round(scrollY), of: el.scrollHeight - innerHeight }; },
 };
@@ -187,11 +188,61 @@ ipcRenderer.on('page-op', async (_e, { id, op, args }) => {
   catch (e) { ipcRenderer.send('page-op-result', { id, error: String(e.message).slice(0, 300) }); }
 });
 
-// Offer to save a login the person typed. The main process ignores this when there is no vault.
-const offer = (form) => {
-  const inputs = deep(form ?? document); const pw = inputs.find((e) => e.type === 'password' && e.value && !isGuarded(e) && cardField(e) === null);
-  if (!pw) return;
-  const user = inputs.filter((e) => /^(text|email|tel)$/.test(e.type) && e.value && (e.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING)).pop();
-  ipcRenderer.send('page-login', { username: user?.value ?? '', password: pw.value });
-};
-addEventListener('submit', (e) => { if (e.isTrusted) offer(e.target); }, true);
+// ---- noticing a login the person typed, so the browser can offer to save it. Runs in every frame.
+const source = new WeakMap(), wasPassword = new WeakSet(); // who last wrote each field: 'user', 'agent' or 'vault'
+let agentTyping = false, draft = null, watching = null, away = false;
+const from = (el) => source.get(el)?.by;
+const wrote = (el, by) => source.set(el, { by, last: el.value });
+const hint = (el) => `${el.name} ${el.id} ${el.placeholder} ${el.autocomplete} ${el.getAttribute('aria-label') ?? ''} ${[...(el.labels ?? [])].map((l) => l.textContent).join(' ')}`.toLowerCase();
+const isCode = (el) => /one-time-code/.test(el.autocomplete) || (/\b(otp|2fa|mfa|totp|one.?time|verification|security code|access code|passcode|pin|token|code)\b/.test(hint(el).replace(/[_-]/g, ' ')) && /^[\d\s-]{0,10}$/.test(el.value));
+const isPassword = (el) => (el.type === 'password' || wasPassword.has(el)) && cardField(el) === null && !isCode(el);
+const isName = (el) => el.localName === 'input' && /^(text|email|tel|search|)$/.test(el.type) && !wasPassword.has(el) && cardField(el) === null && !isCode(el);
+const NAME = /user|e-?mail|log.?in|identifier|account|phone|member|customer/;
+
+/** The password as typed by the person, with the name that goes with it. */
+function typedLogin() {
+  const all = deep(document).filter((e) => e.localName === 'input'), pws = all.filter((e) => isPassword(e) && e.value && from(e) === 'user' && !isGuarded(e)); if (!pws.length) return null;
+  const pw = pws.findLast((e) => /new-password/.test(e.autocomplete)) ?? pws.at(-1); // on a change form the new one comes last
+  const names = all.filter((e) => isName(e) && e.value && from(e) !== 'agent'), before = names.filter((e) => e.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const shown = before.filter(visible), user = shown.findLast((e) => /username|email/.test(e.autocomplete)) ?? shown.findLast((e) => e.type === 'email' || NAME.test(hint(e))) ?? names.find((e) => /username/.test(e.autocomplete) || (e.type === 'email' && !visible(e))) ?? (shown.length === 1 && from(shown[0]) === 'user' ? shown[0] : null);
+  return { el: pw, username: user?.value.trim() ?? '', password: pw.value };
+}
+const tell = (step, x = {}) => ipcRenderer.send('page-login', { step, username: x.username ?? '', ...(x.password ? { password: x.password } : {}) });
+const WRONG = /wrong|incorrect|invalid|not (match|correct|valid|recogni[sz]ed|found|right)|(does|did)n.t match|try again|could ?n.t (sign|log|find|verify)|unable to (sign|log)|(sign|log).?in failed|too many|incorrect[oa]|falsch|ungültig|invalide|errad[oa]/i;
+function says(el) { // does the page say it was wrong?
+  if (el?.getAttribute('aria-invalid') === 'true') return true;
+  const near = [...document.querySelectorAll('[role=alert],[aria-live=assertive],[aria-live=polite],.error,.alert,[class*=error i],[id*=error i]')].filter((e) => visible(e)).map((e) => e.innerText ?? '').join('\n');
+  return WRONG.test(near) || WRONG.test((el?.form ?? el?.closest('main,section,dialog,[role=dialog]'))?.innerText?.slice(0, 3000) ?? '');
+}
+function sent() {
+  const x = typedLogin();
+  if (!x) { const n = deep(document).filter((e) => isName(e) && e.value && from(e) === 'user' && visible(e)), u = n.find((e) => /username|email/.test(e.autocomplete) || e.type === 'email' || NAME.test(hint(e))) ?? (n.length === 1 ? n[0] : null); if (u) tell('user', { username: u.value }); return; }
+  away = false; draft = x; tell('password', x); clearInterval(watching); const start = Date.now(), before = says(x.el); let calm = before;
+  watching = setInterval(() => {
+    const t = Date.now() - start, over = (s) => { clearInterval(watching); if (s === 'gone' || s === 'failed') draft = null; tell(s); };
+    if (!x.el.isConnected || !visible(x.el)) return over('gone');
+    const bad = says(x.el); if (!bad) calm = false; // an old message does not count until it has gone away once
+    if (t > 500 && ((bad && !calm) || x.el.value === '')) return over('failed');
+    if (t > 5000) over(bad ? 'failed' : 'still');
+  }, 250);
+}
+addEventListener('input', (e) => {
+  const el = e.composedPath()[0]; if (!e.isTrusted || el?.localName !== 'input') return;
+  if (el.type === 'password') wasPassword.add(el);
+  const old = source.get(el), more = old?.last && el.value.length > 1 && (el.value.includes(old.last) || old.last.includes(el.value)); // editing what someone else wrote does not make it the person's
+  wrote(el, agentTyping ? 'agent' : more ? old.by : 'user'); if (wasPassword.has(el)) { away = false; draft = typedLogin(); }
+}, true);
+const STOP = /cancel|close|dismiss|\bback\b|forgot|reset|\bshow\b|\bhide\b|reveal|toggle|\bhelp\b|another|different|other (way|account)|\bwith (google|apple|facebook|microsoft|github|sso|passkey)|passkey/i;
+const GO = /next|continue|proceed|sign|log.?(in|on)|submit|\benter\b|\bgo\b|verify|confirm|unlock|save|change|update|register|create|join|weiter|anmelden|einloggen|suivant|connexion|connecter|siguiente|continuar|iniciar|entrar|acceder|avanti|accedi|volgende|inloggen|→|›/i;
+addEventListener('click', (e) => {
+  if (!e.isTrusted) return; const path = e.composedPath().filter((n) => n.nodeType === 1);
+  const b = path.find((n) => n.matches('button,[role=button],input[type=submit],input[type=button],input[type=image],a')) ?? path.find((n) => n.localName !== 'input' && (n.innerText ?? '').trim().length < 30 && GO.test(n.innerText ?? '') && !n.matches('body,html,label,form'));
+  if (!b) return; const text = `${label(b)} ${b.getAttribute('aria-label') ?? ''}`;
+  if (STOP.test(text)) { away = true; return; } if (b.localName === 'a' && b.hasAttribute('href') && !/^(#|javascript:)/.test(b.getAttribute('href')) && !b.matches('[role=button]')) { away = true; return; }
+  if (GO.test(text) || b.type === 'submit' || (draft && b.form && b.form === draft.el.form)) sent();
+}, true);
+addEventListener('keydown', (e) => { const el = e.composedPath()[0]; if (e.isTrusted && e.key === 'Enter' && !e.isComposing && el?.localName === 'input' && (isPassword(el) || isName(el))) sent(); }, true);
+addEventListener('submit', () => sent(), true);
+addEventListener('pagehide', () => { if (draft && !away) tell('leave', draft); });
+// The field can vanish without any of the above, for example after a passcode is accepted by itself.
+setInterval(() => { if (draft && !away && (!draft.el.isConnected || !visible(draft.el))) { const d = draft; draft = null; clearInterval(watching); if (d.password) tell('password', d); tell('gone'); } }, 500);

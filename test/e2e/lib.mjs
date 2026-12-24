@@ -12,7 +12,7 @@ export const finish = () => { console.log(`${n - fails}/${n} passed`); process.e
 export const tmpdir = (name) => fs.mkdtempSync(path.join(os.tmpdir(), `portico-${name}-`));
 
 export async function launch(profile, { args = [], env = {}, root = ROOT } = {}) {
-  const app = await _electron.launch({ executablePath: electronPath, args: [root, `--profile-dir=${profile}`, ...(args.some((x) => x.startsWith('--import-home')) ? [] : ['--import-home=/var/empty']), ...args], env: { ...process.env, ...env } });
+  const app = await _electron.launch({ executablePath: process.env.PORTICO_ELECTRON || electronPath, args: [root, `--profile-dir=${profile}`, ...(args.some((x) => x.startsWith('--import-home')) ? [] : ['--import-home=/var/empty']), ...args], env: { ...process.env, ...env } });
   app.process().stderr.on('data', (d) => { const s = String(d); if (/Error|Unhandled/i.test(s) && !/DevTools|gpu|ssl|task_policy|rendezvous/i.test(s)) console.log('  [app]', s.trim().slice(0, 500)); });
   await until(() => app.evaluate(({ webContents }) => webContents.getAllWebContents().filter((w) => w.getURL().startsWith('portico-ui') && !w.isLoading()).length === 3), 'ui', 15000);
   await sleep(500);
@@ -39,6 +39,6 @@ export async function agent(a, name = 'Claude') {
   let c = await connect(); const id = (await a.ui('state')).agents.find((x) => x.name === name).id;
   const call = async (tool, args = {}) => { const r = await c.callTool({ name: tool, arguments: args }, undefined, { timeout: 90_000 }); return { err: !!r.isError, text: r.content[0].text ?? '', image: r.content[0].data }; };
   const good = async (...x) => { const r = await call(...x); if (r.err) throw new Error(r.text); return r.text; };
-  return { id, call, good, reconnect: async () => { await c.close(); c = await connect(); }, close: async () => { await c.close().catch(() => {}); fs.rmSync(dir, { recursive: true, force: true }); } };
+  return { id, dir, call, good, reconnect: async () => { await c.close(); c = await connect(); }, close: async () => { await c.close().catch(() => {}); fs.rmSync(dir, { recursive: true, force: true }); } };
 }
 export const refFor = (page, label) => { const m = new RegExp(`\\[(e\\d+)\\] [\\w ]+ "${label}`).exec(page); if (!m) throw new Error(`no ${label} in\n${page}`); return m[1]; };

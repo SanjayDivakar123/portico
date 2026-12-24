@@ -21,11 +21,29 @@ function Unlock({ title, text, cancel, label = 'Unlock' }) {
   const go = (e) => { e.preventDefault(); setWait(true); call('vaultUnlock', p).then(() => { if (cancel.after) cancel.after(); }, (x) => setErr(x.message)).finally(() => setWait(false)); };
   return html`<form class="box ask" role="dialog" onSubmit=${go}><h1>${title}</h1><p>${text}</p><label class="f">Vault passphrase<input ref=${ref} type="password" class="field" value=${p} onInput=${(e) => { setP(e.target.value); setErr(''); }} /></label>${err ? html`<p class="err">${err}</p>` : null}<div class="acts"><button type="button" class="btn" onClick=${cancel.go}>Not Now</button><button class="btn main" disabled=${!p || wait}>${label}</button></div></form>`;
 }
+/** First password ever saved: make the vault, then save it. */
+function Create({ s }) {
+  const o = s.overlay.save, [a, setA] = useState(''), [b, setB] = useState(''), [err, setErr] = useState(''), [wait, setWait] = useState(false); const ref = useRef(); useEffect(() => ref.current.focus(), []);
+  const go = (e) => { e.preventDefault(); if (a !== b) return setErr('The two entries are different.'); setWait(true); call('vaultCreate', a).then(() => call('saveOffer', true)).then(() => quiet('closeOverlay'), (x) => setErr(x.message)).finally(() => setWait(false)); };
+  return html`<form class="box ask" role="dialog" onSubmit=${go} onKeyDown=${(e) => e.key === 'Escape' && quiet('closeOverlay')}><h1>Set up your vault</h1><p>Passwords are kept in a vault on this Mac, locked with a passphrase only you know. ${o ? `Then the password for ${host(o.site)} is saved.` : ''}</p>
+    <label class="f">New vault passphrase<input ref=${ref} type="password" class="field" value=${a} onInput=${(e) => { setA(e.target.value); setErr(''); }} /></label><label class="f">Repeat it<input type="password" class="field" value=${b} onInput=${(e) => { setB(e.target.value); setErr(''); }} /></label>
+    <p>At least 10 characters. It cannot be recovered if you forget it.</p>${err ? html`<p class="err">${err}</p>` : null}<div class="acts"><button type="button" class="btn" onClick=${() => quiet('closeOverlay')}>Not Now</button><button class="btn main" disabled=${!a || !b || wait}>Create and Save</button></div></form>`;
+}
+/** An agent wants to add logins. All of them in one list, each can be left out. */
+function Review({ p, s }) {
+  const [ready, setReady] = useState(false), [off, setOff] = useState({}), [shown, setShown] = useState({}), [err, setErr] = useState(''); useEffect(() => { const t = setTimeout(() => setReady(true), 700); return () => clearTimeout(t); }, [p.items.length]); // a login that has just joined the list cannot be approved by a click already on its way
+  const keep = p.items.filter((i) => !off[i.n]).map((i) => i.n), many = p.items.length > 1, changes = p.items.filter((i) => i.change).length, show = (n) => (shown[n] ? setShown({ ...shown, [n]: null }) : call('peekSave', p.id, n).then((v) => setShown({ ...shown, [n]: v })));
+  if (!s.vault.unlocked) return html`<${Unlock} title=${`${p.agentName} wants to save a password`} text="The vault was locked in the meantime. Unlock it to review the list." cancel=${{ go: () => quiet('answer', p.id, false) }} />`;
+  return html`<div class="box ask wide" role="alertdialog"><h1>${many ? `Let ${p.agentName} save ${p.items.length} passwords?` : p.items[0].change ? `Let ${p.agentName} change a saved password?` : `Let ${p.agentName} save a password?`}</h1>
+    <div class="review">${p.items.map((i) => html`<div class="ri" key=${i.n}>${many ? html`<input type="checkbox" aria-label=${`Save ${i.username} on ${i.site}`} checked=${!off[i.n]} onChange=${(e) => setOff({ ...off, [i.n]: !e.target.checked })} />` : null}<div class="l"><div><b>${i.site.replace('https://', '')}</b>${i.change ? html`<span class="tag">Replaces saved password</span>` : null}</div><div class="mute">${i.username || 'No user name'}${i.title ? ` · ${i.title}` : ''}</div><code>${shown[i.n] ?? '••••••••••'}</code></div><button class="btn" onClick=${() => show(i.n)}>${shown[i.n] ? 'Hide' : 'Show'}</button></div>`)}</div>
+    <p>${changes ? 'A replaced password is kept with the login, so you can go back to it. ' : ''}Saving does not let ${p.agentName} read or use ${many ? 'them' : 'it'} later.</p>${err ? html`<p class="err">${err}</p>` : null}
+    <div class="acts"><button class="btn" onClick=${() => quiet('answer', p.id, false)}>Don’t Save</button><button class="btn main" disabled=${!ready || !keep.length} onClick=${() => call('answer', p.id, true, { keep }).catch((e) => setErr(e.message))}>${many ? `Save ${keep.length}` : p.items[0].change ? 'Change' : 'Save'}</button></div></div>`;
+}
 function Ask({ p }) {
   const [ready, setReady] = useState(false), [rem, setRem] = useState(false); useEffect(() => { const t = setTimeout(() => setReady(true), 700); return () => clearTimeout(t); }, []); // so a click or key meant for the page cannot approve
   const answer = (y) => quiet('answer', p.id, y, { remember: rem });
   if (p.type === 'permission') return html`<div class="box ask" role="alertdialog"><h1>Allow ${host(p.site)} to ${p.what}?</h1><p>Your answer is kept until you quit.</p><div class="acts"><button class="btn" onClick=${() => answer(false)}>Don’t Allow</button><button class="btn main" disabled=${!ready} onClick=${() => answer(true)}>Allow</button></div></div>`;
-  if (p.type === 'unlock') return html`<${Unlock} title=${`${p.agentName} wants to use a saved ${p.kind === 'card' ? 'card' : 'password'}`} text="You gave it access, but the vault is locked. Unlock it to continue." cancel=${{ go: () => answer(false) }} />`;
+  if (p.type === 'unlock') return html`<${Unlock} title=${p.kind === 'save' ? `${p.agentName} wants to save a password` : `${p.agentName} wants to use a saved ${p.kind === 'card' ? 'card' : 'password'}`} text="You gave it access, but the vault is locked. Unlock it to continue." cancel=${{ go: () => answer(false) }} />`;
   const card = p.kind === 'card', reveal = p.type === 'reveal', what = { password: 'password', username: 'username', number: 'full card number', cvc: 'security code', exp: 'expiry date', holder: 'name on card' }[p.field];
   return html`<div class="box ask" role="alertdialog"><h1>${reveal ? `Show ${p.agentName} your ${what}?` : `Let ${p.agentName} fill in your ${card ? 'card' : 'password'}?`}</h1>
     <dl class="facts"><div><dt>${card ? 'Card' : 'Login'}</dt><dd>${p.item}${p.detail ? html`<span class="mute"> · ${p.detail}</span>` : null}</dd></div>${p.site ? html`<div><dt>Site</dt><dd>${p.site}</dd></div>` : null}</dl>
@@ -48,11 +66,12 @@ function App() {
   const [s, setS] = useState(null); useEffect(() => { const off = window.portico.on('state', setS); call('state').then(setS); return off; }, []);
   useEffect(() => { if (s) document.body.dataset.color = s.spaces.find((x) => x.id === s.spaceId).color; });
   if (!s) return null; const p = s.prompts[0], o = s.overlay;
-  if (p) return html`<div class="veil hard" /><${Ask} key=${p.id} p=${p} />`;
+  if (p) return html`<div class="veil hard" />${s.prompts.length > 1 || p.taskText ? html`<div class="from">${p.taskText ? html`<span>Task: ${p.taskText}</span>` : null}${s.prompts.length > 1 ? html`<b>1 of ${s.prompts.length}</b>` : null}</div>` : null}<${p.type === 'save' ? Review : Ask} key=${p.id} p=${p} s=${s} />`;
   if (o.mode === 'command') return html`<${Bar} key=${o.n} s=${s} />`;
   if (o.mode === 'folder') return html`<${Folder} key=${o.n} s=${s} />`;
   if (o.mode === 'space') return html`<${Space} key=${o.n} s=${s} />`;
-  if (o.mode === 'unlock') return html`<div class="veil hard" /><${Unlock} key=${o.n} title="Unlock the vault" text="Your passwords and cards are locked." cancel=${{ go: () => quiet('closeOverlay'), after: () => quiet('closeOverlay') }} />`;
+  if (o.mode === 'create') return html`<div class="veil hard" /><${Create} key=${o.n} s=${s} />`;
+  if (o.mode === 'unlock') return html`<div class="veil hard" /><${Unlock} key=${o.n} title="Unlock the vault" text=${o.save ? `Then the password for ${host(o.save.site)} is saved.` : 'Your passwords and cards are locked.'} label=${o.save ? 'Unlock and Save' : 'Unlock'} cancel=${{ go: () => quiet('closeOverlay'), after: () => (o.save ? call('saveOffer', true) : Promise.resolve()).finally(() => quiet('closeOverlay')) }} />`;
   return null;
 }
 render(html`<${App} />`, document.getElementById('app'));

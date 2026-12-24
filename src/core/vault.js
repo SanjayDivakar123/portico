@@ -93,11 +93,12 @@ export class Vault extends EventEmitter {
   grant(agentKey) {
     this.#need();
     const g = Object.hasOwn(this.#data.grants, agentKey) ? this.#data.grants[agentKey] : null;
-    return { passwords: { ...NO_ACCESS, ...g?.passwords }, cards: { ...NO_ACCESS, ...g?.cards } };
+    return { passwords: { ...NO_ACCESS, save: 'off', ...g?.passwords }, // save: may add logins. Separate from using them
+      cards: { ...NO_ACCESS, ...g?.cards } };
   }
   setGrant(agentKey, kind, field, level) {
     this.#need();
-    if (!['passwords', 'cards'].includes(kind) || !['access', 'reveal'].includes(field) || !LEVELS.includes(level)) throw new Error('Bad permission.');
+    if (!['passwords', 'cards'].includes(kind) || !(kind === 'passwords' ? ['access', 'reveal', 'save'] : ['access', 'reveal']).includes(field) || !LEVELS.includes(level)) throw new Error('Bad permission.');
     const g = this.grant(agentKey);
     g[kind][field] = level;
     this.#data.grants[agentKey] = g;
@@ -113,7 +114,7 @@ export class Vault extends EventEmitter {
   }
 
   // Items. list* never include secrets.
-  logins() { this.#need(); return this.#data.logins.map(({ password, ...m }) => ({ ...m, hasPassword: !!password })); }
+  logins() { this.#need(); return this.#data.logins.map(({ password, past, ...m }) => ({ ...m, hasPassword: !!password, past: (past ?? []).map((x) => x.until) })); }
   cards() {
     this.#need();
     return this.#data.cards.map(({ number, cvc, ...m }) => ({ ...m, last4: number.slice(-4), brand: brand(number), hasCvc: !!cvc }));
@@ -131,6 +132,8 @@ export class Vault extends EventEmitter {
     if (!password) throw new Error('Enter a password.');
     const item = { id: old?.id ?? id('login_'), title: String(input.title || new URL(origin).hostname.replace(/^www\./, '')).slice(0, 120),
       origin, username: String(input.username ?? '').slice(0, 300), password: String(password).slice(0, 2000), updated: Date.now() };
+    // A replaced password stays recoverable: someone may have saved over it by mistake.
+    const past = old?.password && old.password !== item.password ? [{ password: old.password, until: Date.now() }, ...(old.past ?? [])].slice(0, 5) : old?.past; if (past?.length) item.past = past;
     this.#put('logins', item);
     return item.id;
   }
@@ -149,6 +152,8 @@ export class Vault extends EventEmitter {
     this.#put('cards', item);
     return item.id;
   }
+  /** Swaps the current password with the one it replaced. */
+  restoreLogin(itemId) { const l = this.login(itemId); if (!l?.past?.length) throw new Error('There is no earlier password.'); return this.saveLogin({ ...l, password: l.past[0].password }); }
   setCardSites(cardId, origins) {
     const c = this.card(cardId);
     if (!c) throw new Error('No such card.');

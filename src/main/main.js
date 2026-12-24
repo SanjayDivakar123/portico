@@ -16,9 +16,10 @@ import { Browser, Driver, SEARCH } from './browser.js';
 import { Peek } from './peek.js';
 import { Importer, PASSWORD_STEPS } from '../core/importers.js';
 import { Bookmarks } from '../core/bookmarks.js';
+import { Offers } from '../core/offers.js';
 import { Leases } from '../core/leases.js';
 import { Updater } from '../core/update.js';
-import { FEED, KEYS } from '../core/release.js';
+import { FEED, KEYS, BUNDLE_ID, TEAM } from '../core/release.js';
 import CHANGES from '../core/changes.json' with { type: 'json' };
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
@@ -37,9 +38,15 @@ if (profile) app.setPath('userData', path.resolve(profile));
 if (!app.requestSingleInstanceLock()) app.quit();
 protocol.registerSchemesAsPrivileged([{ scheme: 'portico-ui', privileges: { standard: true, secure: true } }]);
 
+// Without this, Electron shows a dialog that freezes the whole browser. Only where it went wrong is written down, never the message, which can quote data.
+process.on('uncaughtException', (e) => {
+  const at = String(e?.stack ?? '').split('\n').filter((l) => /^\s+at /.test(l)).slice(0, 6).join('\n').replaceAll(nodeOs.homedir(), '~'); console.error(e);
+  try { const f = path.join(app.getPath('userData'), 'errors.log'); if (fs.existsSync(f) && fs.statSync(f).size > 200_000) fs.rmSync(f); fs.appendFileSync(f, `${new Date().toISOString()} ${app.getVersion()} ${e?.name} ${e?.code ?? ''}\n${at}\n`, { mode: 0o600 }); } catch {}
+});
+
 let importer, imported = null, bookmarks, leases, updater;
 let win, shellView, overlayView, peekView, peek, browser, driver, vault, registry, audit, broker, tasks, activity, server, redactor;
-let overlay = { mode: null }, pagePrompts = [], saveOffer = null, find = null, remoteError = null, connectorPath, quitting = false;
+let overlay = { mode: null }, pagePrompts = [], offers, find = null, remoteError = null, connectorPath, quitting = false;
 
 // Links from other apps, for example: open -a Portico https://example.com
 let ready = false; const waitingUrls = [];
@@ -55,7 +62,7 @@ const start = async () => {
   redactor = new Redactor();
   tasks = new Tasks(path.join(dir, 'tasks.json'));
   activity = new Activity(registry);
-  broker = new Broker({ vault, registry, audit, redactor });
+  broker = new Broker({ vault, registry, audit, redactor, tasks });
 
   bookmarks = new Bookmarks(path.join(dir, 'bookmarks.json'));
   // Tests point this at made-up profiles.
@@ -104,14 +111,14 @@ const start = async () => {
 
   // ---- updates. Only a development copy can be pointed at another feed or key.
   const testFeed = !app.isPackaged && app.commandLine.getSwitchValue('update-feed'), testKey = !app.isPackaged && app.commandLine.getSwitchValue('update-key'), testApp = !app.isPackaged && app.commandLine.getSwitchValue('update-app');
-  updater = new Updater({ dir: path.join(dir, 'updates'), current: app.getVersion(), bundleId: 'app.portico.placeholder', arch: process.arch, system: process.getSystemVersion(), app: testApp || path.resolve(process.execPath, '../../..'), home: nodeOs.homedir(),
+  updater = new Updater({ dir: path.join(dir, 'updates'), current: app.getVersion(), bundleId: BUNDLE_ID, team: testFeed ? null : TEAM, arch: process.arch, system: process.getSystemVersion(), app: testApp || path.resolve(process.execPath, '../../..'), home: nodeOs.homedir(),
     feed: testFeed || FEED, keys: testKey ? [`-----BEGIN PUBLIC KEY-----\n${testKey}\n-----END PUBLIC KEY-----`] : KEYS, fetch: (u, o) => net.fetch(u, { ...o, credentials: 'omit' }), auto: () => browser.settings.autoUpdate, disabled: app.isPackaged || testFeed ? null : 'Updates work in the installed app, not in this development copy.' });
   updater.on('change', push); await updater.begin();
 
   // ---- events
   browser.on('change', push);
   for (const [e, name] of [[vault, 'change'], [registry, 'change'], [tasks, 'change'], [server, 'change'], [bookmarks, 'change']]) e.on(name, push);
-  activity.on('change', () => strips());
+  activity.on('change', () => strips()); tasks.on('change', () => activity.prune((t) => tasks.get(t)?.status === 'running'));
   audit.on('add', () => shellView.webContents.send('audit'));
   broker.on('prompts', () => { attention(); showOverlay(); });
   activity.on('stopped', (agentId) => {
@@ -121,7 +128,10 @@ const start = async () => {
   registry.on('revoked', (a) => { tasks.stop((t) => t.agentId === a.id); if (vault.unlocked) tidyGrants(); });
   vault.on('change', () => { if (vault.unlocked) syncHints(); });
   browser.on('found', (r) => { if (find) { find.at = r.activeMatchOrdinal; find.of = r.matches; push(); } });
-  browser.on('navigated', (t) => { if (saveOffer?.tabId === t.id && Date.now() - saveOffer.t > 60_000) { saveOffer = null; strips(); } if (find?.tabId === t.id) { find = null; strips(); } });
+  offers = new Offers({ vault, never: () => browser.settings.neverSave ?? [], loading: (t) => !!browser.tabs.get(t)?.view?.webContents.isLoadingMainFrame(), probe: (t, site) => (browser.tabs.get(t)?.view ? driver.loginState(t, site) : null) });
+  offers.on('change', () => { if (!offers.shown && ['unlock', 'create'].includes(overlay.mode) && overlay.save) { overlay = { mode: null }; showOverlay(); } strips(); });
+  browser.on('loaded', (t) => offers.loaded(t.id)); browser.on('dropped', (t) => offers.closed(t.id));
+  browser.on('navigated', (t) => { offers.navigated(t.id); if (find?.tabId === t.id) { find = null; strips(); } });
   for (const e of ['lock-screen', 'suspend']) powerMonitor.on(e, () => { if (browser.settings.lockMinutes) vault.lock(); });
   setInterval(() => { const m = browser.settings.lockMinutes; if (m && vault.unlocked && powerMonitor.getSystemIdleTime() > m * 60) vault.lock(); }, 20_000);
 
@@ -136,7 +146,7 @@ const start = async () => {
 
   win.on('resize', () => browser.layout());
   for (const e of ['resized', 'moved']) win.on(e, () => { if (!win.isFullScreen()) { browser.ui.bounds = win.getBounds(); browser.changed(); } });
-  win.on('close', () => { quitting = true; vault.lock(); browser.save(); });
+  win.on('close', () => { quitting = true; vault.lock(); browser.trySave(); });
   win.on('closed', () => app.quit());
   for (const e of ['enter-full-screen', 'leave-full-screen']) win.on(e, () => { peek.sync(); push(); });
   nativeTheme.on('updated', () => win.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#1b201e' : '#dde5e0'));
@@ -173,13 +183,9 @@ function setupSession(ses) {
     item.once('done', (_x, s) => { d.state = s === 'completed' ? 'done' : 'failed'; push(); });
   });
 }
-function onPageLogin(e, { username, password } = {}) {
-  const t = [...browser.tabs.values()].find((x) => x.view?.webContents === e.sender);
-  if (!t || e.senderFrame !== e.sender.mainFrame || !vault.exists || typeof password !== 'string') return;
-  const site = webOrigin(e.senderFrame.url);
-  if (!site || !originIsSecure(site) || (vault.unlocked && vault.logins().some((l) => l.origin === site && l.username === username && vault.login(l.id).password === password))) return;
-  saveOffer = { tabId: t.id, site, username: String(username).slice(0, 300), password: password.slice(0, 2000), t: Date.now() };
-  strips();
+function onPageLogin(e, m) {
+  const t = [...browser.tabs.values()].find((x) => x.view?.webContents === e.sender), f = e.senderFrame; if (!t || !f || !m || typeof m !== 'object') return;
+  offers.report(t.id, f.origin, webOrigin(e.sender.mainFrame.origin), m);
 }
 
 // ---- agents
@@ -193,7 +199,7 @@ async function setRemote(address) {
 const tidyGrants = () => vault.dropGrants(new Set(registry.list().map((a) => a.tokenHash)));
 function syncHints() {
   tidyGrants();
-  for (const a of registry.list()) { const g = vault.grant(a.tokenHash), hint = { passwords: g.passwords.access, cards: g.cards.access }; if (JSON.stringify(hint) !== JSON.stringify(a.hint)) registry.update(a.id, { hint }); }
+  for (const a of registry.list()) { const g = vault.grant(a.tokenHash), hint = { passwords: g.passwords.access, cards: g.cards.access, save: g.passwords.save }; if (JSON.stringify(hint) !== JSON.stringify(a.hint)) registry.update(a.id, { hint }); }
 }
 const attention = () => { if (broker.prompts().length && !win.isFocused()) app.dock?.bounce('informational'); };
 
@@ -202,7 +208,7 @@ let timer = null;
 function push() { if (!timer && !quitting) timer = setTimeout(() => { timer = null; if (win.isDestroyed()) return; const s = state(); shellView.webContents.send('state', s); peekView.webContents.send('state', s); if (overlayView.getVisible()) overlayView.webContents.send('state', overlayState(s)); }, 16); }
 function strips() {
   const act = activity.current();
-  browser.strips = (act.length ? 1 : 0) + (find ? 1 : 0) + (saveOffer ? 1 : 0);
+  browser.strips = (act.length ? 1 : 0) + (find ? 1 : 0) + (offers.shown ? 1 : 0);
   browser.layout();
 }
 function state() {
@@ -211,9 +217,9 @@ function state() {
     spaces: b.spaces.map(({ active, ...s }) => s), spaceId: b.spaceId, ui: b.ui, rects: b.rects(), active: b.space.active, full: win.isFullScreen(),
     tabs: [...b.tabs.values()].map(({ view, ...t }) => ({ ...t, live: !!view, ownerName: names.get(t.owner) ?? null })), splits: b.splits,
     nav: { back: !!wc?.navigationHistory.canGoBack(), forward: !!wc?.navigationHistory.canGoForward() },
-    settings: b.settings, searches: Object.entries(SEARCH).map(([k, v]) => [k, v[0]]), downloads: b.downloads.map(({ file, ...d }) => d),
-    activity: activity.current(), find, saveOffer: saveOffer && { site: saveOffer.site, username: saveOffer.username, locked: !vault.unlocked },
-    vault: { exists: vault.exists, unlocked: vault.unlocked, here: vault.unlocked && b.active ? vault.logins().filter((l) => l.origin === webOrigin(b.active.url)).length : 0 },
+    settings: b.settings, searches: Object.entries(SEARCH).map(([k, v]) => [k, v[0]]), unsaved: b.unsaved ?? null, downloads: b.downloads.map(({ file, ...d }) => d),
+    activity: activity.current(), find, saveOffer: offers.view(),
+    vault: { exists: vault.exists, unlocked: vault.unlocked, here: vault.unlocked && b.active ? vault.logins().filter((l) => driver.loginOrigins(b.active.id).includes(l.origin)).length : 0 },
     agents: registry.list().map(({ tokenHash, hint, ...a }) => ({ ...a, busy: activity.current().some((x) => x.agentId === a.id), hint, grant: vault.unlocked ? vault.grant(tokenHash) : null })),
     pairing: registry.pendingCode, remote: { address: server.remote ?? null, error: remoteError, port: server.port },
     tasks: tasks.list().slice(-60).reverse(), version: app.getVersion(), update: updater.state(), changes: CHANGES[app.getVersion()] ?? [], first: browser.first, bookmarks: { count: bookmarks.items.length, here: !!b.active && bookmarks.has(b.active.url) },
@@ -314,13 +320,16 @@ const api = {
     const t = attach && browser.active; const task = tasks.create(a, text, t ? { id: t.id, title: t.title, url: t.url } : null);
     if (registry.get(a).paused) activity.resume(a); return task.id;
   },
-  stopTask: (tid) => { const t = tasks.get(tid); if (t?.status === 'running') activity.stop(t.agentId); else if (t) tasks.stop((x) => x.id === tid); }, removeTask: (t) => tasks.remove(t),
+  stopTask: (tid) => {
+    const t = tasks.get(tid); if (!t) return; if (t.status === 'running' && !t.listener) return activity.stop(t.agentId); // an older connector cannot stop one task only
+    for (const x of browser.tabs.values()) if (x.task === tid) x.view?.webContents.stop(); activity.stopTask(tid); broker.dropTask(tid); tasks.stop((x) => x.id === tid);
+  }, parallel: (a, n) => registry.update(a, { parallel: +n }), removeTask: (t) => tasks.remove(t),
   // approvals
   answer: (pid, yes, opts) => {
     const i = pagePrompts.findIndex((p) => p.id === pid);
     if (i >= 0) { pagePrompts.splice(i, 1)[0].answer(!!yes); showOverlay(); return; }
     const p = broker.prompts().find((x) => x.id === pid); if (p?.type === 'unlock' && yes) throw new Error('Enter the passphrase.');
-    broker.decide(pid, yes === true, { remember: opts?.remember === true });
+    broker.decide(pid, yes === true, { remember: opts?.remember === true, keep: Array.isArray(opts?.keep) ? opts.keep : null });
   },
   // vault
   vaultCreate: (p) => vault.create(p), vaultUnlock: (p) => vault.unlock(p), vaultLock: () => vault.lock(), vaultPass: (a, b) => vault.changePassphrase(a, b),
@@ -349,18 +358,22 @@ const api = {
     return { ...vault.importLogins(rows), file: path.basename(csvFile) };
   },
   deleteCsv: () => { if (csvFile) fs.rmSync(csvFile); csvFile = null; },
-  saveOffer: (yes) => { const o = saveOffer; if (yes && o) { if (!vault.unlocked) return openOverlay({ mode: 'unlock' }); const same = vault.logins().find((l) => l.origin === o.site && l.username === o.username); vault.saveLogin({ id: same?.id, title: same?.title, origin: o.site, username: o.username, password: o.password }); } saveOffer = null; strips(); },
+  // yes: save now, or first create or unlock the vault and then save, without typing the password again
+  saveOffer: (yes) => { if (!yes || !offers.shown) return offers.dismiss(); if (!vault.unlocked) return openOverlay({ mode: vault.exists ? 'unlock' : 'create', save: offers.view() }); offers.save(); },
+  neverSave: () => { const o = offers.shown; if (!o) return; browser.settings.neverSave = [...new Set([...(browser.settings.neverSave ?? []), o.site])]; offers.dismiss(); browser.changed(); },
+  allowSave: (site) => { browser.settings.neverSave = (browser.settings.neverSave ?? []).filter((x) => x !== site); browser.changed(); },
   fillMine: () => {
     const t = browser.active; if (!t) return; if (!vault.unlocked) return openOverlay({ mode: 'unlock' });
-    const origin = driver.origin(t.id), put = (kind, item) => { const data = kind === 'login' ? item : { number: item.number, exp: item.exp, cvc: item.cvc, holder: item.holder }; redactor.add(item.password ?? item.number); driver.fill(t.id, kind, origin, data).catch(() => {}); };
+    const origin = driver.origin(t.id), put = (kind, item) => { const data = kind === 'login' ? item : { number: item.number, exp: item.exp, cvc: item.cvc, holder: item.holder }; redactor.add(item.password ?? item.number); driver.fill(t.id, kind, item.origin ?? origin, data).catch(() => {}); };
     if (!origin || !originIsSecure(origin)) return;
-    const logins = vault.logins().filter((l) => l.origin === origin);
+    const fits = driver.loginOrigins(t.id).filter(originIsSecure), logins = vault.logins().filter((l) => fits.includes(l.origin));
     browser.pop(Menu.buildFromTemplate([...(logins.length ? logins.map((l) => ({ label: l.username || l.title, click: () => put('login', vault.login(l.id)) })) : [{ label: 'No saved login for this site', enabled: false }]), { type: 'separator' }, ...vault.cards().map((c) => ({ label: `${c.label} (${c.last4})`, click: () => put('card', vault.card(c.id)) })), { type: 'separator' }, { label: 'Passwords and Cards…', click: () => api.view('vault') }]));
   },
   // updates
   updateCheck: () => updater.check({ manual: true }), updateDownload: () => updater.download(),
   updateInstall: async () => { await updater.install(profile ? [`--profile-dir=${path.resolve(profile)}`] : []); app.quit(); },
-  moveApp: () => { if (!app.isPackaged) return; browser.save(); if (!app.moveToApplicationsFolder({ conflictHandler: (kind) => { if (kind === 'exists') return true; throw new Error('Quit the other copy of Portico first, then try again.'); } })) throw new Error('macOS did not move Portico. Quit it and drag it to Applications yourself.'); },
+  moveApp: () => { if (!app.isPackaged) return; browser.trySave(); if (!app.moveToApplicationsFolder({ conflictHandler: (kind) => { if (kind === 'exists') return true; throw new Error('Quit the other copy of Portico first, then try again.'); } })) throw new Error('macOS did not move Portico. Quit it and drag it to Applications yourself.'); },
+  peekSave: (pid, n) => broker.peek(pid, n), pastPassword: (i) => vault.login(i)?.past?.[0]?.password ?? '', restorePassword: (i) => vault.restoreLogin(i),
   audit: () => audit.recent(),
   copyText: (s) => clipboard.writeText(String(s)),
 };

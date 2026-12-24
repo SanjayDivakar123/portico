@@ -1,5 +1,26 @@
 {
- "0.2.0": [
+ "0.5.0": [
+  "One agent can work on several tasks at the same time. Choose how many under Agents (1 to 10, 3 at first); the rest wait their turn.",
+  "Each task has its own tabs, progress and Stop button. Stopping or finishing one leaves the others alone.",
+  "Questions from an agent say which task they belong to and wait in line.",
+  "If the agent runs on another computer, update its connector there. You do not have to pair again: see Agents."
+ ],
+ "0.4.0": [
+  "Agents can save logins you give them. Turn it on per agent under Agents: Save new passwords (Off, Ask every time, Allow). It is off at first.",
+  "Several logins are reviewed in one list. Passwords stay hidden until you press Show, and you can leave some out.",
+  "Changing a saved password always asks, and Undo Change brings the earlier one back.",
+  "Fixed: a failed write to disk could freeze the browser.",
+  "Once saved, the password is removed from the stored task text.",
+  "When something is switched off, agents now get told which switch it is, so they can tell you."
+ ],
+ "0.3.0": [
+  "Fixed: the offer to save a password never appeared on sites with a Next button or no form. It now works there, and on two-step sign-ins, single-page sites and sign-in frames.",
+  "If you have no vault yet, the offer sets one up and saves without retyping. A locked vault is unlocked first.",
+  "It offers Update when a password changed, and keeps the old one in the vault.",
+  "New: Never for This Site. Undo it under Passwords and Cards.",
+  "Failed sign-ins, one-time codes, card fields, and anything an agent typed are not offered."
+ ],
+ "0.2.1": [
   "Updates: Portico now updates itself. See Settings, Updates.",
   "Import bookmarks, history, tabs and spaces from Arc, Chrome, Firefox, Safari, Edge, Brave, Vivaldi, Opera and Chromium.",
   "With the sidebar hidden, move the pointer to the left edge to slide it in.",
