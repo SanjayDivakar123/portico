@@ -17,6 +17,9 @@ import { Peek } from './peek.js';
 import { Importer, PASSWORD_STEPS } from '../core/importers.js';
 import { Bookmarks } from '../core/bookmarks.js';
 import { Leases } from '../core/leases.js';
+import { Updater } from '../core/update.js';
+import { FEED, KEYS } from '../core/release.js';
+import CHANGES from '../core/changes.json' with { type: 'json' };
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const UI = 'portico-ui://app/';
@@ -34,7 +37,7 @@ if (profile) app.setPath('userData', path.resolve(profile));
 if (!app.requestSingleInstanceLock()) app.quit();
 protocol.registerSchemesAsPrivileged([{ scheme: 'portico-ui', privileges: { standard: true, secure: true } }]);
 
-let importer, imported = null, bookmarks, leases;
+let importer, imported = null, bookmarks, leases, updater;
 let win, shellView, overlayView, peekView, peek, browser, driver, vault, registry, audit, broker, tasks, activity, server, redactor;
 let overlay = { mode: null }, pagePrompts = [], saveOffer = null, find = null, remoteError = null, connectorPath, quitting = false;
 
@@ -99,6 +102,12 @@ const start = async () => {
   leases = new Leases({ tabs: () => browser.tabs.values(), tasks, activity, broker, registry, onRelease: () => browser.changed() });
   browser.on('created', (t) => leases.stamp(t)); leases.sweep();
 
+  // ---- updates. Only a development copy can be pointed at another feed or key.
+  const testFeed = !app.isPackaged && app.commandLine.getSwitchValue('update-feed'), testKey = !app.isPackaged && app.commandLine.getSwitchValue('update-key'), testApp = !app.isPackaged && app.commandLine.getSwitchValue('update-app');
+  updater = new Updater({ dir: path.join(dir, 'updates'), current: app.getVersion(), bundleId: 'app.portico.placeholder', arch: process.arch, system: process.getSystemVersion(), app: testApp || path.resolve(process.execPath, '../../..'), home: nodeOs.homedir(),
+    feed: testFeed || FEED, keys: testKey ? [`-----BEGIN PUBLIC KEY-----\n${testKey}\n-----END PUBLIC KEY-----`] : KEYS, fetch: (u, o) => net.fetch(u, { ...o, credentials: 'omit' }), auto: () => browser.settings.autoUpdate, disabled: app.isPackaged || testFeed ? null : 'Updates work in the installed app, not in this development copy.' });
+  updater.on('change', push); await updater.begin();
+
   // ---- events
   browser.on('change', push);
   for (const [e, name] of [[vault, 'change'], [registry, 'change'], [tasks, 'change'], [server, 'change'], [bookmarks, 'change']]) e.on(name, push);
@@ -136,6 +145,7 @@ const start = async () => {
   peek.sync();
   if (browser.active) browser.activate(browser.active.id); else browser.layout();
   ready = true; for (const u of waitingUrls.splice(0)) openUrl(u);
+  updater.started(); updater.schedule();
 };
 
 // ---- web sessions
@@ -206,7 +216,7 @@ function state() {
     vault: { exists: vault.exists, unlocked: vault.unlocked, here: vault.unlocked && b.active ? vault.logins().filter((l) => l.origin === webOrigin(b.active.url)).length : 0 },
     agents: registry.list().map(({ tokenHash, hint, ...a }) => ({ ...a, busy: activity.current().some((x) => x.agentId === a.id), hint, grant: vault.unlocked ? vault.grant(tokenHash) : null })),
     pairing: registry.pendingCode, remote: { address: server.remote ?? null, error: remoteError, port: server.port },
-    tasks: tasks.list().slice(-60).reverse(), version: app.getVersion(), first: browser.first, bookmarks: { count: bookmarks.items.length, here: !!b.active && bookmarks.has(b.active.url) },
+    tasks: tasks.list().slice(-60).reverse(), version: app.getVersion(), update: updater.state(), changes: CHANGES[app.getVersion()] ?? [], first: browser.first, bookmarks: { count: bookmarks.items.length, here: !!b.active && bookmarks.has(b.active.url) },
   };
 }
 const overlayState = (s) => ({ ...s, overlay, prompts: [...broker.prompts(), ...pagePrompts.map(({ answer, ...p }) => p)] });
@@ -221,7 +231,7 @@ const openOverlay = (o) => { overlay = { ...o, n: Date.now() }; showOverlay(); }
 
 const COMMANDS = () => [
   ['New Space', 'space new', () => openOverlay({ mode: 'space' })], ['Split View with New Tab', 'split', () => splitNew()], ['Leave Split View', 'unsplit split', () => browser.unsplit(), !!browser.splitOf(browser.space.active)],
-  ['Send a Task to an Agent', 'task agent', () => api.panel(true)], ['Agents', 'agent pair mcp settings', () => api.view('agents')], ['Passwords and Cards', 'vault passwords cards settings', () => api.view('vault')], ['Vault Activity', 'audit log settings', () => api.view('activity')], ['Settings', 'preferences general', () => api.view('general')],
+  ['Send a Task to an Agent', 'task agent', () => api.panel(true)], ['Agents', 'agent pair mcp settings', () => api.view('agents')], ['Passwords and Cards', 'vault passwords cards settings', () => api.view('vault')], ['Vault Activity', 'audit log settings', () => api.view('activity')], ['Check for Updates', 'update version new', () => { api.view('updates'); if (updater.state().status !== 'ready') api.updateCheck().catch(() => {}); }], ['Settings', 'preferences general', () => api.view('general')],
   ['Stop All Agents', 'stop agent', () => activity.stop(), registry.list().length > 0], ['Lock Vault', 'lock vault', () => vault.lock(), vault.unlocked], ['Pin or Unpin Tab', 'pin unpin', () => browser.active && browser.move(browser.active.id, { pinned: !browser.active.pinned }), !!browser.active],
   ['Bookmark This Page', 'bookmark save', () => api.bookmarkPage(), !!browser.active], ['Bookmarks', 'bookmarks', () => api.view('bookmarks')], ['Import from Another Browser', 'import arc chrome firefox safari edge brave', () => api.view('import')],
   ['Clear Today Tabs', 'clear archive', () => browser.clearToday()], ['Reopen Closed Tab', 'reopen archive', () => browser.reopen(), browser.archive.length > 0], ['Hide or Show Sidebar', 'sidebar', () => api.toggleSidebar()],
@@ -272,7 +282,7 @@ const api = {
   sidebar: (w) => { browser.ui.sidebar = Math.round(Math.min(420, Math.max(210, +w))); browser.layout(); }, toggleSidebar: () => { browser.ui.hidden = !browser.ui.hidden; peek.sync({ hint: true }); browser.layout(); },
   peekHold: (why, on) => { if (!peek.open) return; if (on) peek.hold.add(String(why)); else peek.hold.delete(String(why)); },
   panel: (on) => { browser.ui.panel = on ?? !browser.ui.panel; browser.layout(); if (browser.ui.panel) { shellView.webContents.focus(); shellView.webContents.send('focus-task'); } },
-  view: (v) => { browser.ui.view = ['page', 'agents', 'vault', 'bookmarks', 'import', 'activity', 'general'].includes(v) ? v : 'page'; browser.layout(); browser.focusPage(); },
+  view: (v) => { browser.ui.view = ['page', 'agents', 'vault', 'bookmarks', 'import', 'activity', 'updates', 'general'].includes(v) ? v : 'page'; browser.layout(); browser.focusPage(); },
   find: (text, opts = {}) => {
     const wc = browser.active?.view?.webContents; if (!wc) return;
     if (text === null) { find = null; wc.stopFindInPage('keepSelection'); strips(); browser.focusPage(); return; }
@@ -281,7 +291,7 @@ const api = {
   },
   showDownload: (d) => { const x = browser.downloads.find((y) => y.id === d); if (x) os.showItemInFolder(x.file); }, clearDownloads: () => { browser.downloads = browser.downloads.filter((d) => d.state === 'going'); push(); },
   setting: (k, v) => {
-    if (k === 'search' && SEARCH[v]) browser.settings.search = v; else if (k === 'archiveHours' && [0, 12, 24, 168].includes(+v)) browser.settings.archiveHours = +v; else if (k === 'lockMinutes' && [0, 15, 60, 240].includes(+v)) browser.settings.lockMinutes = +v; else throw new Error('Bad setting.');
+    if (k === 'search' && SEARCH[v]) browser.settings.search = v; else if (k === 'archiveHours' && [0, 12, 24, 168].includes(+v)) browser.settings.archiveHours = +v; else if (k === 'lockMinutes' && [0, 15, 60, 240].includes(+v)) browser.settings.lockMinutes = +v; else if (k === 'autoUpdate' && typeof v === 'boolean') { browser.settings.autoUpdate = v; if (v) updater.check().catch(() => {}); } else throw new Error('Bad setting.');
     browser.changed();
   },
   clearHistory: () => { browser.history = []; browser.historyDirty = true; browser.archive = []; browser.changed(); },
@@ -347,6 +357,10 @@ const api = {
     const logins = vault.logins().filter((l) => l.origin === origin);
     browser.pop(Menu.buildFromTemplate([...(logins.length ? logins.map((l) => ({ label: l.username || l.title, click: () => put('login', vault.login(l.id)) })) : [{ label: 'No saved login for this site', enabled: false }]), { type: 'separator' }, ...vault.cards().map((c) => ({ label: `${c.label} (${c.last4})`, click: () => put('card', vault.card(c.id)) })), { type: 'separator' }, { label: 'Passwords and Cards…', click: () => api.view('vault') }]));
   },
+  // updates
+  updateCheck: () => updater.check({ manual: true }), updateDownload: () => updater.download(),
+  updateInstall: async () => { await updater.install(profile ? [`--profile-dir=${path.resolve(profile)}`] : []); app.quit(); },
+  moveApp: () => { if (!app.isPackaged) return; browser.save(); if (!app.moveToApplicationsFolder({ conflictHandler: (kind) => { if (kind === 'exists') return true; throw new Error('Quit the other copy of Portico first, then try again.'); } })) throw new Error('macOS did not move Portico. Quit it and drag it to Applications yourself.'); },
   audit: () => audit.recent(),
   copyText: (s) => clipboard.writeText(String(s)),
 };
@@ -355,7 +369,7 @@ function buildMenu() {
   const k = (label, accelerator, click, more = {}) => ({ label, ...(accelerator ? { accelerator } : {}), click, ...more });
   const wc = () => browser.active?.view?.webContents;
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: 'Portico', submenu: [{ role: 'about' }, { type: 'separator' }, k('Settings…', 'Cmd+,', () => api.view('general')), { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
+    { label: 'Portico', submenu: [{ role: 'about' }, k('Check for Updates…', null, () => { api.view('updates'); if (updater.state().status !== 'ready') api.updateCheck().catch(() => {}); }), { type: 'separator' }, k('Settings…', 'Cmd+,', () => api.view('general')), { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
     { label: 'File', submenu: [k('New Tab', 'Cmd+T', () => (overlay.mode === 'command' && !overlay.edit ? api.closeOverlay() : api.command())), k('Open Address', 'Cmd+L', () => api.command(true)), k('Reopen Closed Tab', 'Cmd+Shift+T', () => browser.reopen()), k('Import from Another Browser…', null, () => api.view('import')), { type: 'separator' }, k('Close Tab', 'Cmd+W', () => (overlay.mode ? api.closeOverlay() : browser.ui.view !== 'page' ? api.view('page') : browser.active ? browser.close(browser.active.id) : null)) ] },
     { role: 'editMenu' },
     { label: 'View', submenu: [k('Find in Page', 'Cmd+F', () => api.find(find?.text ?? '')), { type: 'separator' }, k('Reload', 'Cmd+R', () => browser.nav('reload')), k('Back', 'Cmd+[', () => browser.nav('back')), k('Forward', 'Cmd+]', () => browser.nav('forward')), { type: 'separator' },

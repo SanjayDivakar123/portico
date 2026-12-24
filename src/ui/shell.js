@@ -54,6 +54,7 @@ function Sidebar({ s }) {
       <${TabList} tabs=${today} s=${s} pinned=${false} />
     </div>
     <div class="foot">
+      ${s.update.status === 'ready' ? html`<div class="dl upd"><${Icon} n="update" s="15" /><button class="t" title="What’s new" onClick=${() => quiet('view', 'updates')}>Update ready: ${s.update.found.version}</button><button class="btn main" title="Portico closes and opens again. Your tabs come back." onClick=${() => call('updateInstall').catch(() => quiet('view', 'updates'))}>Restart</button></div>` : null}
       ${dl ? html`<div class="dl"><${Icon} n="down" s="15" /><button class="t" title=${dl.name} onClick=${() => quiet('showDownload', dl.id)}>${dl.name}</button><span class="mute">${dl.state === 'going' ? `${dl.pct}%` : dl.state === 'done' ? '' : 'Failed'}</span><button class="ib" style="width:22px;height:22px" aria-label="Dismiss" onClick=${() => quiet('clearDownloads')}><${Icon} n="x" s="13" /></button></div>` : null}
       <div class="row"><button class="ib" aria-label="Agents, passwords and settings" title="Settings (⌘,)" aria-pressed=${s.ui.view !== 'page'} onClick=${() => quiet('view', s.ui.view === 'page' ? 'agents' : 'page')}><${Icon} n="gear" /></button>
         <div class="dots">${s.spaces.map((x) => html`<button key=${x.id} class=${`dot ${x.id === s.spaceId ? 'on' : ''}`} data-color=${x.color} title=${x.name} aria-label=${x.name} onClick=${() => quiet('setSpace', x.id)} onContextMenu=${() => quiet('spaceMenu', x.id)}><i /></button>`)}<button class="ib" style="width:24px" aria-label="New space" title="New space" onClick=${() => quiet('spaceDialog')}><${Icon} n="plus" s="14" /></button></div>
@@ -211,6 +212,24 @@ function ImportView({ s }) {
     <h2>Not copied</h2><p class="mute">Logins (cookies) stay where they are, so you will sign in to each site again. Saved cards are not copied either.</p></div>`;
 }
 const Again = ({ list }) => html`<div class="list">${list.map((x) => html`<div class="item" key=${x.id}><div class="l"><div>${x.name}</div><div><small>${x.store ? (x.on ? '' : 'Was turned off') : 'Firefox add-on. Look for a Chrome version.'}</small></div></div></div>`)}</div>`;
+const size = (n) => `${Math.round(n / 1e6)} MB`;
+const Notes = ({ list }) => html`<ul class="notes">${list.map((n) => html`<li>${n}</li>`)}</ul>`;
+function Updates({ s }) {
+  const u = s.update, f = u.found, [err, setErr] = useState(''), go = (n) => () => { setErr(''); call(n).catch((e) => setErr(e.message)); }, busy = ['checking', 'downloading', 'installing'].includes(u.status);
+  const title = { checking: 'Checking…', current: 'Portico is up to date', available: `Version ${f?.version} is available`, downloading: `Downloading version ${f?.version}`, ready: `Version ${f?.version} is ready`, installing: 'Restarting…' }[u.status] ?? `Portico ${u.current}`;
+  return html`<div><h1>Updates</h1><p class="lead">You have version ${u.current}. ${u.checked ? `Last checked ${ago(u.checked)}.` : 'Not checked yet.'}</p>
+    ${u.note ? html`<div class="note" role="status">${u.note}</div>` : null}
+    <div class="form upbox"><div class="acts"><span class="ic"><${Icon} n=${u.status === 'current' ? 'check' : 'update'} /></span><div class="l" role="status"><b>${title}</b><small class="mute">${u.disabled ?? (u.status === 'downloading' ? `${u.progress}% of ${size(f.size)}. You can keep browsing.` : u.status === 'ready' ? 'Portico closes and opens again. Your tabs come back; the vault will be locked.' : u.status === 'available' ? size(f.size) : '')}</small></div>
+        ${u.disabled ? null : u.status === 'ready' ? html`<button class="btn main" onClick=${go('updateInstall')}>Restart to Update</button>` : u.status === 'available' && !u.place ? html`<button class="btn main" onClick=${go('updateDownload')}>Download</button>` : html`<button class="btn" disabled=${busy} onClick=${go('updateCheck')}>Check Now</button>`}</div>
+      ${u.status === 'downloading' ? html`<div class="bar" role="progressbar" aria-valuenow=${u.progress} aria-valuemin="0" aria-valuemax="100"><i style=${`width:${u.progress}%`} /></div>` : null}
+      ${err || u.error ? html`<p class="err">${err || u.error}</p>` : null}
+      ${f?.notes.length && ['available', 'downloading', 'ready'].includes(u.status) ? html`<div><b>What’s new in ${f.version}</b><${Notes} list=${f.notes} /></div>` : null}</div>
+    ${u.place === 'move' ? html`<div class="form"><b>Move Portico to Applications first</b><p class="mute">It is running from a place where it cannot update itself, such as Downloads. Moving it keeps your tabs, passwords and agents.</p><div class="acts"><button class="btn main" onClick=${go('moveApp')}>Move to Applications</button></div></div>`
+    : u.place === 'permission' ? html`<div class="form"><b>Portico cannot replace itself here</b><p class="mute">Your Mac account may not change apps in this folder. Ask an administrator, or drag Portico to the Applications folder inside your home folder.</p></div>` : null}
+    <label class="opt"><div class="l">Update automatically<small>Checks every few hours and downloads in the background. It only restarts when you press Restart.</small></div><input type="checkbox" checked=${s.settings.autoUpdate} onChange=${(e) => quiet('setting', 'autoUpdate', e.target.checked)} /></label>
+    ${s.changes.length ? html`<h2>New in ${u.current}</h2><${Notes} list=${s.changes} />` : null}
+    <p class="mute" style="margin-top:20px">Every update is signed. Portico checks the signature before installing and refuses anything altered or older.</p></div>`;
+}
 function General({ s }) {
   const [cleared, setCleared] = useState(false); const pick = (k, opts) => html`<select value=${s.settings[k]} onChange=${(e) => quiet('setting', k, e.target.value)}>${opts.map(([v, l]) => html`<option value=${v} selected=${String(v) === String(s.settings[k])}>${l}</option>`)}</select>`;
   return html`<div><h1>General</h1><p class="lead">Portico ${s.version}. The name is a placeholder.</p>
@@ -219,7 +238,7 @@ function General({ s }) {
     <div class="opt"><div class="l">Lock the vault<small>It also locks when the screen locks, unless you choose “Only when I quit”.</small></div>${pick('lockMinutes', [[15, 'After 15 minutes away'], [60, 'After 1 hour away'], [240, 'After 4 hours away'], [0, 'Only when I quit']])}</div>
     <div class="opt"><div class="l">History and closed tabs<small>Used for suggestions. Stored only on this Mac.</small></div><button class="btn" onClick=${() => call('clearHistory').then(() => setCleared(true))}>${cleared ? 'Cleared' : 'Clear'}</button></div></div>`;
 }
-const VIEWS = [['agents', 'Agents', 'agent', Agents], ['vault', 'Passwords and Cards', 'key', VaultView], ['bookmarks', 'Bookmarks', 'star', BookmarksView], ['import', 'Import', 'inbox', ImportView], ['activity', 'Vault Activity', 'history', ActivityView], ['general', 'General', 'gear', General]];
+const VIEWS = [['agents', 'Agents', 'agent', Agents], ['vault', 'Passwords and Cards', 'key', VaultView], ['bookmarks', 'Bookmarks', 'star', BookmarksView], ['import', 'Import', 'inbox', ImportView], ['activity', 'Vault Activity', 'history', ActivityView], ['updates', 'Updates', 'update', Updates], ['general', 'General', 'gear', General]];
 function Settings({ s }) {
   const V = VIEWS.find((v) => v[0] === s.ui.view)[3];
   return html`<div class="set"><nav>${VIEWS.map(([k, l, i]) => html`<button aria-current=${k === s.ui.view} onClick=${() => quiet('view', k)}><${Icon} n=${i} />${l}</button>`)}<span class="sp" /><button onClick=${() => quiet('view', 'page')}><${Icon} n="back" />Back to Tabs</button></nav><div class="body"><${V} key=${s.ui.view} s=${s} /></div></div>`;

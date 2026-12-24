@@ -4,7 +4,7 @@ import fs from 'node:fs'; import path from 'node:path'; import { execFileSync } 
 const root = path.resolve(import.meta.dirname, '..'); process.chdir(root);
 const [out] = await packager({ dir: root, name: 'Portico', platform: 'darwin', arch: process.arch, out: 'dist/tmp', overwrite: true, asar: true, prune: true, quiet: true,
   appBundleId: 'app.portico.placeholder', appCategoryType: 'public.app-category.productivity', icon: 'build/icon.icns', extraResource: ['connector'],
-  ignore: [/^\/(test|dist|docs|scripts|build|connector)($|\/)/, /^\/\.git/, /^\/README/],
+  ignore: [/^\/(test|dist|docs|scripts|build|connector)($|\/)/, /^\/\.git/, /^\/(README|CHANGELOG)/],
   protocols: [{ name: 'Web address', schemes: ['http', 'https'] }],
   usageDescription: { Camera: 'A website you allowed wants to use the camera.', Microphone: 'A website you allowed wants to use the microphone.' },
   extendInfo: { NSLocalNetworkUsageDescription: 'Opens pages on your network and lets agents you pair connect from other computers.', NSLocationUsageDescription: 'A website you allowed wants to know your location.' } });

@@ -20,7 +20,7 @@ export class Browser extends EventEmitter {
     this.tabs = new Map((s?.tabs ?? []).filter((t) => webOrigin(t.url) && this.spaces.some((x) => x.id === t.spaceId)).map((t) => [t.id, { ...t, view: null }]));
     this.splits = (s?.splits ?? []).filter((x) => x.ids.every((i) => this.tabs.has(i)));
     this.archive = s?.archive ?? [];
-    this.settings = { search: 'google', archiveHours: 12, lockMinutes: 60, remote: null, ...s?.settings };
+    this.settings = { search: 'google', archiveHours: 12, lockMinutes: 60, remote: null, autoUpdate: true, ...s?.settings };
     this.ui = { sidebar: 252, hidden: false, panel: false, view: 'page', ...s?.ui, view: 'page' };
     this.history = readJson(this.historyFile, []);
     this.strips = 0; this.menuOpen = 0; this.mouseDown = false; this.agentLive = new Map(); this.sessions = new Set(); this.downloads = [];

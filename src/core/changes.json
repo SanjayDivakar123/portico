@@ -1,0 +1,9 @@
+{
+ "0.2.0": [
+  "Updates: Portico now updates itself. See Settings, Updates.",
+  "Import bookmarks, history, tabs and spaces from Arc, Chrome, Firefox, Safari, Edge, Brave, Vivaldi, Opera and Chromium.",
+  "With the sidebar hidden, move the pointer to the left edge to slide it in.",
+  "Bookmarks, and folders for pinned tabs.",
+  "Fixed: an agent's name stayed on a tab after the agent was done with it."
+ ]
+}

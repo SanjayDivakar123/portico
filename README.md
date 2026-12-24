@@ -6,11 +6,21 @@ Completely free and open source, under the [MIT License](LICENSE).
 
 **"Portico" is a placeholder name.** The name, icon and bundle id (`app.portico.placeholder`) should be chosen before anyone else gets a copy.
 
-## Open it
+**Early version.** Expect rough edges. Nobody outside the project has reviewed its security yet, so think twice before keeping important passwords or real cards in it.
 
-`dist/Portico.app`. Double-click it, or drag it to Applications first.
+## Install
 
-It is ad-hoc signed and **not notarized**. It opens normally on the Mac that built it. Any other Mac will block it until it is signed with a Developer ID and notarized.
+1. Download the zip from [Releases](https://github.com/SanjayDivakar123/portico/releases) (Apple chip, macOS 13 or newer) and unzip it.
+2. Drag Portico to Applications.
+3. It is **not notarized by Apple**, so macOS blocks the first start. Open System Settings, Privacy & Security, scroll down and press **Open Anyway**.
+
+After that it updates itself: Settings, **Updates**. It checks every few hours, downloads in the background and restarts only when you say so. You can turn that off. Each update is signed with the project's own key, and the app refuses one that is altered or older. If a new version does not start, the old one is put back.
+
+Upgrading keeps your spaces, tabs, vault, agents and tasks. macOS may ask again for permissions such as the camera or local network, because the app has no Apple signature.
+
+## Coming from another browser
+
+Settings, **Import**: Arc, Chrome, Firefox, Safari, Edge, Brave, Vivaldi, Opera and Chromium. Bookmarks, history, open and pinned tabs, and Arc's spaces and folders. Passwords come in through the other browser's own export file. Logins (cookies) are not copied. Nothing in the other browser is changed.
 
 ## Pair an agent
 
@@ -39,7 +49,7 @@ Set per agent, under Agents:
 
 | | Choices | New agents start with |
 |---|---|---|
-| Tabs | Its own / All tabs | Its own, plus a tab you share in a task |
+| Tabs | Its own / All tabs | Its own, plus a tab you share in a task. They become ordinary tabs when the task ends, or after 5 minutes without use |
 | Passwords | Off / Ask every time / Allow | Off |
 | Cards | Off / Ask every time / Allow | Off |
 | See the actual password or card number | Off / Ask every time / Allow | Off |
@@ -53,11 +63,11 @@ Set per agent, under Agents:
 
 ## Shortcuts
 
-⌘T new tab · ⌘L address · ⌘J tasks · ⌘. stop all agents · ⌘D pin · ⌃⇧= split view · ⌘S sidebar · ⌃1–9 spaces · ⌥⌘↑/↓ tabs · ⇧⌘T reopen · ⇧⌘L fill a password · ⇧⌘A agents
+⌘T new tab · ⌘L address · ⌘J tasks · ⌘. stop all agents · ⌘D pin · ⌃⇧= split view · ⌘S sidebar (hidden: move the pointer to the left edge) · ⌃1–9 spaces · ⌥⌘↑/↓ tabs · ⇧⌘T reopen · ⇧⌘L fill a password · ⇧⌘A agents
 
 ## Known limits
 
-- No Chrome extensions, Netflix-style protected video, sync, profiles import, ad blocking or auto-update.
+- No Chrome extensions, Netflix-style protected video, sync or ad blocking.
 - Card fields inside a payment provider's own frame (Stripe and similar) cannot be read or filled yet. Many shops use these.
 - Google may refuse sign-in from browsers that are not Chrome, Safari or Firefox.
 - One window. Split view shows two tabs.
@@ -68,8 +78,8 @@ Set per agent, under Agents:
 npm ci
 npm start                 # add -- --profile-dir=/tmp/x for a throwaway profile
 npm test                  # vault, permissions, pairing, server
-npm run e2e               # the real app with a real MCP client (opens a window)
-npm run package           # dist/Portico.app
+npm run e2e               # the real app with a real MCP client (opens a window); more in test/e2e
+npm run package           # dist/Portico.app, ad-hoc signed
 ```
 
 Design: [docs/DECISIONS.md](docs/DECISIONS.md) · [docs/SECURITY.md](docs/SECURITY.md) · [docs/RELAY.md](docs/RELAY.md)
