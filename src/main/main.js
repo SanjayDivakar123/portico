@@ -16,6 +16,7 @@ import { Browser, Driver, SEARCH } from './browser.js';
 import { Peek } from './peek.js';
 import { Importer, PASSWORD_STEPS } from '../core/importers.js';
 import { Bookmarks } from '../core/bookmarks.js';
+import { Offers } from '../core/offers.js';
 import { Leases } from '../core/leases.js';
 import { Updater } from '../core/update.js';
 import { FEED, KEYS, BUNDLE_ID, TEAM } from '../core/release.js';
@@ -39,7 +40,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'portico-ui', privileges: { stan
 
 let importer, imported = null, bookmarks, leases, updater;
 let win, shellView, overlayView, peekView, peek, browser, driver, vault, registry, audit, broker, tasks, activity, server, redactor;
-let overlay = { mode: null }, pagePrompts = [], saveOffer = null, find = null, remoteError = null, connectorPath, quitting = false;
+let overlay = { mode: null }, pagePrompts = [], offers, find = null, remoteError = null, connectorPath, quitting = false;
 
 // Links from other apps, for example: open -a Portico https://example.com
 let ready = false; const waitingUrls = [];
@@ -121,7 +122,10 @@ const start = async () => {
   registry.on('revoked', (a) => { tasks.stop((t) => t.agentId === a.id); if (vault.unlocked) tidyGrants(); });
   vault.on('change', () => { if (vault.unlocked) syncHints(); });
   browser.on('found', (r) => { if (find) { find.at = r.activeMatchOrdinal; find.of = r.matches; push(); } });
-  browser.on('navigated', (t) => { if (saveOffer?.tabId === t.id && Date.now() - saveOffer.t > 60_000) { saveOffer = null; strips(); } if (find?.tabId === t.id) { find = null; strips(); } });
+  offers = new Offers({ vault, never: () => browser.settings.neverSave ?? [], loading: (t) => !!browser.tabs.get(t)?.view?.webContents.isLoadingMainFrame(), probe: (t, site) => (browser.tabs.get(t)?.view ? driver.loginState(t, site) : null) });
+  offers.on('change', () => { if (!offers.shown && ['unlock', 'create'].includes(overlay.mode) && overlay.save) { overlay = { mode: null }; showOverlay(); } strips(); });
+  browser.on('loaded', (t) => offers.loaded(t.id)); browser.on('dropped', (t) => offers.closed(t.id));
+  browser.on('navigated', (t) => { offers.navigated(t.id); if (find?.tabId === t.id) { find = null; strips(); } });
   for (const e of ['lock-screen', 'suspend']) powerMonitor.on(e, () => { if (browser.settings.lockMinutes) vault.lock(); });
   setInterval(() => { const m = browser.settings.lockMinutes; if (m && vault.unlocked && powerMonitor.getSystemIdleTime() > m * 60) vault.lock(); }, 20_000);
 
@@ -173,13 +177,9 @@ function setupSession(ses) {
     item.once('done', (_x, s) => { d.state = s === 'completed' ? 'done' : 'failed'; push(); });
   });
 }
-function onPageLogin(e, { username, password } = {}) {
-  const t = [...browser.tabs.values()].find((x) => x.view?.webContents === e.sender);
-  if (!t || e.senderFrame !== e.sender.mainFrame || !vault.exists || typeof password !== 'string') return;
-  const site = webOrigin(e.senderFrame.url);
-  if (!site || !originIsSecure(site) || (vault.unlocked && vault.logins().some((l) => l.origin === site && l.username === username && vault.login(l.id).password === password))) return;
-  saveOffer = { tabId: t.id, site, username: String(username).slice(0, 300), password: password.slice(0, 2000), t: Date.now() };
-  strips();
+function onPageLogin(e, m) {
+  const t = [...browser.tabs.values()].find((x) => x.view?.webContents === e.sender), f = e.senderFrame; if (!t || !f || !m || typeof m !== 'object') return;
+  offers.report(t.id, f.origin, webOrigin(e.sender.mainFrame.origin), m);
 }
 
 // ---- agents
@@ -202,7 +202,7 @@ let timer = null;
 function push() { if (!timer && !quitting) timer = setTimeout(() => { timer = null; if (win.isDestroyed()) return; const s = state(); shellView.webContents.send('state', s); peekView.webContents.send('state', s); if (overlayView.getVisible()) overlayView.webContents.send('state', overlayState(s)); }, 16); }
 function strips() {
   const act = activity.current();
-  browser.strips = (act.length ? 1 : 0) + (find ? 1 : 0) + (saveOffer ? 1 : 0);
+  browser.strips = (act.length ? 1 : 0) + (find ? 1 : 0) + (offers.shown ? 1 : 0);
   browser.layout();
 }
 function state() {
@@ -212,8 +212,8 @@ function state() {
     tabs: [...b.tabs.values()].map(({ view, ...t }) => ({ ...t, live: !!view, ownerName: names.get(t.owner) ?? null })), splits: b.splits,
     nav: { back: !!wc?.navigationHistory.canGoBack(), forward: !!wc?.navigationHistory.canGoForward() },
     settings: b.settings, searches: Object.entries(SEARCH).map(([k, v]) => [k, v[0]]), downloads: b.downloads.map(({ file, ...d }) => d),
-    activity: activity.current(), find, saveOffer: saveOffer && { site: saveOffer.site, username: saveOffer.username, locked: !vault.unlocked },
-    vault: { exists: vault.exists, unlocked: vault.unlocked, here: vault.unlocked && b.active ? vault.logins().filter((l) => l.origin === webOrigin(b.active.url)).length : 0 },
+    activity: activity.current(), find, saveOffer: offers.view(),
+    vault: { exists: vault.exists, unlocked: vault.unlocked, here: vault.unlocked && b.active ? vault.logins().filter((l) => driver.loginOrigins(b.active.id).includes(l.origin)).length : 0 },
     agents: registry.list().map(({ tokenHash, hint, ...a }) => ({ ...a, busy: activity.current().some((x) => x.agentId === a.id), hint, grant: vault.unlocked ? vault.grant(tokenHash) : null })),
     pairing: registry.pendingCode, remote: { address: server.remote ?? null, error: remoteError, port: server.port },
     tasks: tasks.list().slice(-60).reverse(), version: app.getVersion(), update: updater.state(), changes: CHANGES[app.getVersion()] ?? [], first: browser.first, bookmarks: { count: bookmarks.items.length, here: !!b.active && bookmarks.has(b.active.url) },
@@ -349,12 +349,15 @@ const api = {
     return { ...vault.importLogins(rows), file: path.basename(csvFile) };
   },
   deleteCsv: () => { if (csvFile) fs.rmSync(csvFile); csvFile = null; },
-  saveOffer: (yes) => { const o = saveOffer; if (yes && o) { if (!vault.unlocked) return openOverlay({ mode: 'unlock' }); const same = vault.logins().find((l) => l.origin === o.site && l.username === o.username); vault.saveLogin({ id: same?.id, title: same?.title, origin: o.site, username: o.username, password: o.password }); } saveOffer = null; strips(); },
+  // yes: save now, or first create or unlock the vault and then save, without typing the password again
+  saveOffer: (yes) => { if (!yes || !offers.shown) return offers.dismiss(); if (!vault.unlocked) return openOverlay({ mode: vault.exists ? 'unlock' : 'create', save: offers.view() }); offers.save(); },
+  neverSave: () => { const o = offers.shown; if (!o) return; browser.settings.neverSave = [...new Set([...(browser.settings.neverSave ?? []), o.site])]; offers.dismiss(); browser.changed(); },
+  allowSave: (site) => { browser.settings.neverSave = (browser.settings.neverSave ?? []).filter((x) => x !== site); browser.changed(); },
   fillMine: () => {
     const t = browser.active; if (!t) return; if (!vault.unlocked) return openOverlay({ mode: 'unlock' });
-    const origin = driver.origin(t.id), put = (kind, item) => { const data = kind === 'login' ? item : { number: item.number, exp: item.exp, cvc: item.cvc, holder: item.holder }; redactor.add(item.password ?? item.number); driver.fill(t.id, kind, origin, data).catch(() => {}); };
+    const origin = driver.origin(t.id), put = (kind, item) => { const data = kind === 'login' ? item : { number: item.number, exp: item.exp, cvc: item.cvc, holder: item.holder }; redactor.add(item.password ?? item.number); driver.fill(t.id, kind, item.origin ?? origin, data).catch(() => {}); };
     if (!origin || !originIsSecure(origin)) return;
-    const logins = vault.logins().filter((l) => l.origin === origin);
+    const fits = driver.loginOrigins(t.id).filter(originIsSecure), logins = vault.logins().filter((l) => fits.includes(l.origin));
     browser.pop(Menu.buildFromTemplate([...(logins.length ? logins.map((l) => ({ label: l.username || l.title, click: () => put('login', vault.login(l.id)) })) : [{ label: 'No saved login for this site', enabled: false }]), { type: 'separator' }, ...vault.cards().map((c) => ({ label: `${c.label} (${c.last4})`, click: () => put('card', vault.card(c.id)) })), { type: 'separator' }, { label: 'Passwords and Cards…', click: () => api.view('vault') }]));
   },
   // updates

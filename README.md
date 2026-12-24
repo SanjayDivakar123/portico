@@ -16,6 +16,10 @@ After that it updates itself: Settings, **Updates**. It checks every few hours, 
 
 Upgrading keeps your spaces, tabs, vault, agents and tasks.
 
+## Saving passwords
+
+After you sign in somewhere, Portico offers to save the password in its encrypted vault, or to update it. The first time, it helps you set the vault up. Choose **Never for This Site** to stop it on one site.
+
 ## Coming from another browser
 
 Settings, **Import**: Arc, Chrome, Firefox, Safari, Edge, Brave, Vivaldi, Opera and Chromium. Bookmarks, history, open and pinned tabs, and Arc's spaces and folders. Passwords come in through the other browser's own export file. Logins (cookies) are not copied. Nothing in the other browser is changed.

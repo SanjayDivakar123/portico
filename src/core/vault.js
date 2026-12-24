@@ -113,7 +113,7 @@ export class Vault extends EventEmitter {
   }
 
   // Items. list* never include secrets.
-  logins() { this.#need(); return this.#data.logins.map(({ password, ...m }) => ({ ...m, hasPassword: !!password })); }
+  logins() { this.#need(); return this.#data.logins.map(({ password, past, ...m }) => ({ ...m, hasPassword: !!password, past: (past ?? []).map((x) => x.until) })); }
   cards() {
     this.#need();
     return this.#data.cards.map(({ number, cvc, ...m }) => ({ ...m, last4: number.slice(-4), brand: brand(number), hasCvc: !!cvc }));
@@ -131,6 +131,8 @@ export class Vault extends EventEmitter {
     if (!password) throw new Error('Enter a password.');
     const item = { id: old?.id ?? id('login_'), title: String(input.title || new URL(origin).hostname.replace(/^www\./, '')).slice(0, 120),
       origin, username: String(input.username ?? '').slice(0, 300), password: String(password).slice(0, 2000), updated: Date.now() };
+    // A replaced password stays recoverable: someone may have saved over it by mistake.
+    const past = old?.password && old.password !== item.password ? [{ password: old.password, until: Date.now() }, ...(old.past ?? [])].slice(0, 5) : old?.past; if (past?.length) item.past = past;
     this.#put('logins', item);
     return item.id;
   }

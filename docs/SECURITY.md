@@ -12,7 +12,7 @@ The person at the browser window. Agents are partly trusted: they get what the p
 | Only the browser's own two views can approve, unlock or change permissions | `main/main.js`: the `ui` handler checks the sender, top frame and address. No agent tool exists for these. |
 | Pages and agents cannot open the browser's own pages | They live on a private scheme in a separate session. Agent addresses must be http or https. Page navigation is filtered too. |
 | Permissions cannot be granted by editing files | They are inside the encrypted vault, keyed by the hash of the agent's token. `agents.json` holds only a hint that can hide a prompt, not grant access. |
-| Fills go only to the saved site | Exact origin, checked before asking, after the answer, and again inside the page. https only, except this computer. |
+| Fills go only to the saved site | Exact origin, also inside a frame, and then only if the page around the frame is the same site. Origin checked before asking, after the answer, and again inside the page. https only, except this computer. |
 | Filled values do not come back | Filled fields are never read. The value is removed from all tool output, including URL-encoded, spaced and base64 forms. Screenshots mask the fields and are refused if the value is elsewhere on the page. There is no script tool. |
 | One approval, one use | Bound to agent, item, tab and site. Expires in 2 minutes. |
 | No accidental approval | The button is inactive for 0.7 seconds and Enter does not trigger it. After a "no", the same request is refused for 20 seconds. |
@@ -42,6 +42,13 @@ A random key encrypts the contents (AES-256-GCM). The passphrase wraps that key 
 ## Agents and tabs
 
 A tab's owner is what gives an agent access to it, and what the tag in the sidebar shows. Both end together: when the task the tab was opened in finishes, fails or is stopped, or after five minutes without a call outside a task. Not while a call is running or a question is waiting for the person.
+
+## Offering to save a password
+
+- Page code runs in an isolated world in every frame and notes who wrote each field: the person (trusted input events), an agent, or the vault. Only what the person typed is offered.
+- The password goes to the main process and stays in its memory until the offer is answered, five minutes pass or the tab closes. The browser's own window gets the site and user name, never the password. Agents have no way to see that an offer exists.
+- The site comes from the frame's real origin, not from the page. Frames of another site than the page around them are ignored.
+- "Never for this site" is a list of addresses in the normal settings file, not in the vault.
 
 ## Import
 

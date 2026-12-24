@@ -1,4 +1,11 @@
 {
+ "0.3.0": [
+  "Fixed: the offer to save a password never appeared on sites with a Next button or no form. It now works there, and on two-step sign-ins, single-page sites and sign-in frames.",
+  "If you have no vault yet, the offer sets one up and saves without retyping. A locked vault is unlocked first.",
+  "It offers Update when a password changed, and keeps the old one in the vault.",
+  "New: Never for This Site. Undo it under Passwords and Cards.",
+  "Failed sign-ins, one-time codes, card fields, and anything an agent typed are not offered."
+ ],
  "0.2.1": [
   "Updates: Portico now updates itself. See Settings, Updates.",
   "Import bookmarks, history, tabs and spaces from Arc, Chrome, Firefox, Safari, Edge, Brave, Vivaldi, Opera and Chromium.",

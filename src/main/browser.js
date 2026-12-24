@@ -1,7 +1,7 @@
 import { WebContentsView, session, app, shell as os, Menu, clipboard } from 'electron';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { id, readJson, writeJson, webOrigin, AgentError } from '../core/util.js';
+import { id, readJson, writeJson, webOrigin, sameSite, AgentError } from '../core/util.js';
 
 const GAP = 8, STRIP = 44, PANEL = 348, DOT = ['violet', 'blue', 'teal', 'green', 'amber', 'rose', 'slate'];
 const HOUR = 3600_000, MAX_HISTORY = 12_000;
@@ -20,7 +20,7 @@ export class Browser extends EventEmitter {
     this.tabs = new Map((s?.tabs ?? []).filter((t) => webOrigin(t.url) && this.spaces.some((x) => x.id === t.spaceId)).map((t) => [t.id, { ...t, view: null }]));
     this.splits = (s?.splits ?? []).filter((x) => x.ids.every((i) => this.tabs.has(i)));
     this.archive = s?.archive ?? [];
-    this.settings = { search: 'google', archiveHours: 12, lockMinutes: 60, remote: null, autoUpdate: true, ...s?.settings };
+    this.settings = { search: 'google', archiveHours: 12, lockMinutes: 60, remote: null, autoUpdate: true, neverSave: [], ...s?.settings };
     this.ui = { sidebar: 252, hidden: false, panel: false, view: 'page', ...s?.ui, view: 'page' };
     this.history = readJson(this.historyFile, []);
     this.strips = 0; this.menuOpen = 0; this.mouseDown = false; this.agentLive = new Map(); this.sessions = new Set(); this.downloads = [];
@@ -75,7 +75,8 @@ export class Browser extends EventEmitter {
     return t;
   }
   webPreferences(space) {
-    return { preload: PAGE_PRELOAD, session: this.session(space), sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, spellcheck: true, safeDialogs: true };
+    // The preload also runs in frames (sandboxed, in its own world): sign-in and card forms often live in one.
+    return { preload: PAGE_PRELOAD, nodeIntegrationInSubFrames: true, session: this.session(space), sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, spellcheck: true, safeDialogs: true };
   }
   /** Give the tab a live page if it has none. */
   ensure(t, { webContents = null } = {}) {
@@ -93,7 +94,7 @@ export class Browser extends EventEmitter {
     const live = { save: false };
     wc.on('page-title-updated', (_e, title) => { up({ title: title.slice(0, 300) }); const h = this.history[0]; if (h?.url === t.url) { h.title = t.title; this.historyDirty = true; } });
     wc.on('did-start-loading', () => up({ loading: true }, live));
-    wc.on('did-stop-loading', () => up({ loading: false }, live));
+    wc.on('did-stop-loading', () => { up({ loading: false }, live); this.emit('loaded', t); });
     wc.on('did-start-navigation', (e) => { if (e.isMainFrame && !e.isSameDocument) { up({ error: null, waiting: false }, live); this.layout(); } });
     wc.on('did-navigate', (_e, url) => { if (webOrigin(url)) { up({ url, title: '', favicon: webOrigin(url) === webOrigin(t.url) ? t.favicon : null }); this.visit(url); } this.emit('navigated', t); });
     wc.on('did-navigate-in-page', (_e, url, main) => { if (main && webOrigin(url)) up({ url }); });
@@ -152,7 +153,7 @@ export class Browser extends EventEmitter {
   drop(t) {
     this.unload(t);
     this.splits = this.splits.filter((s) => !s.ids.includes(t.id));
-    this.tabs.delete(t.id);
+    this.tabs.delete(t.id); this.emit('dropped', t);
     if (!t.owner) { this.archive = [{ url: t.url, title: t.title, favicon: t.favicon, t: Date.now(), spaceId: t.spaceId }, ...this.archive.filter((a) => a.url !== t.url)].slice(0, 200); }
   }
   close(tid) {
@@ -314,25 +315,25 @@ export class Browser extends EventEmitter {
 /** What the agent tools may do to pages. Every method takes a tab the tool layer already checked. */
 export class Driver {
   constructor(browser, redactor) {
-    this.b = browser; this.redactor = redactor; this.pending = new Map(); this.opened = new Map(); this.n = 0;
+    this.b = browser; this.redactor = redactor; this.pending = new Map(); this.opened = new Map(); this.filled = new Set(); this.n = 0; // filled: frames that got something from the vault
     browser.on('opened', (n, from) => this.opened.set(from.id, n.id));
   }
   onResult(event, { id: opId, value, error }) {
     const p = this.pending.get(opId);
-    if (!p || p.wc !== event.sender || event.senderFrame !== event.sender.mainFrame) return;
+    if (!p || p.wc !== event.sender || event.senderFrame?.frameTreeNodeId !== p.frame.frameTreeNodeId) return;
     this.pending.delete(opId); clearTimeout(p.timer);
     if (error) p.reject(new AgentError(...({ wrong_site: ['wrong_site', 'The page changed to another site. Nothing was filled.'], insecure_form: ['insecure_page', 'That form would send the data without encryption. Nothing was filled.'] }[error] ?? ['page', error])));
     else p.resolve(value);
   }
-  op(tid, op, args, signal, ms = 12_000) {
-    const wc = this.wc(tid), opId = ++this.n;
+  op(tid, op, args, signal, ms = 12_000, frame = null) {
+    const wc = this.wc(tid), opId = ++this.n; frame ??= wc.mainFrame;
     if (signal?.aborted) throw new AgentError('stopped', 'Stopped.');
     return new Promise((resolve, reject) => {
       const end = (e) => { this.pending.delete(opId); clearTimeout(timer); reject(e); };
       const timer = setTimeout(() => end(new AgentError('page_busy', 'The page did not answer. It may be loading or showing a message box.')), ms);
-      this.pending.set(opId, { wc, resolve, reject, timer });
+      this.pending.set(opId, { wc, frame, resolve, reject, timer });
       signal?.addEventListener('abort', () => end(new AgentError('stopped', 'Stopped.')), { once: true });
-      wc.mainFrame.send('page-op', { id: opId, op, args });
+      try { frame.send('page-op', { id: opId, op, args }); } catch { end(new AgentError('page', 'That part of the page is gone. Read the page again.')); }
     });
   }
   info(t) { return { id: t.id, owner: t.owner, title: t.title, url: t.url, pinned: t.pinned, space: this.b.spaces.find((s) => s.id === t.spaceId)?.name, active: this.b.space.active === t.id }; }
@@ -346,6 +347,12 @@ export class Driver {
     return t;
   }
   wc(tid) { return this.live(tid).view.webContents; }
+  /** Every live frame in the tab with its real origin, top first. */
+  frames(tid) { const top = this.b.tabs.get(tid)?.view?.webContents.mainFrame; return top ? top.framesInSubtree.filter((f) => !f.detached && !f.isDestroyed?.()).map((f) => ({ frame: f, top: f === top, origin: webOrigin(f.origin) })) : []; }
+  /** Frames a login for `origin` may be filled into: exactly that origin, and only inside a page of the same site. */
+  loginFrames(tid, origin) { const top = this.origin(tid); return this.frames(tid).filter((f) => f.origin === origin && (f.top || (top && sameSite(top, origin)))); }
+  /** Origins whose saved logins fit this tab. */
+  loginOrigins(tid) { const top = this.origin(tid); return [...new Set([top, ...this.frames(tid).map((f) => f.origin).filter((o) => o && top && sameSite(top, o))])].filter(Boolean); }
   origin(tid) { const wc = this.b.tabs.get(tid)?.view?.webContents; return webOrigin(wc?.getURL() ?? this.b.tabs.get(tid)?.url); }
   async settle(tid, signal, max = 20_000) {
     await sleep(250, signal);
@@ -402,19 +409,26 @@ export class Driver {
       await sleep(250, signal);
     }
   }
-  fill(tid, kind, origin, data, signal) {
-    if (this.origin(tid) !== origin) throw new AgentError('wrong_site', 'The page changed to another site. Nothing was filled.');
-    return this.op(tid, 'fill', { kind, origin, data }, signal);
+  async fill(tid, kind, origin, data, signal) {
+    this.wc(tid); const at = kind === 'login' ? this.loginFrames(tid, origin) : this.frames(tid).filter((f) => f.top && f.origin === origin);
+    if (!at.length) throw new AgentError('wrong_site', 'The page changed to another site. Nothing was filled.');
+    const done = [];
+    for (const { frame } of at) { if (webOrigin(frame.origin) !== origin) continue; this.filled.add(frame.frameTreeNodeId); done.push(...await this.op(tid, 'fill', { kind, origin, data }, signal, 12_000, frame)); if (done.length) break; }
+    return done;
   }
+  /** Is there a sign-in form on show, in the page or a frame of the same origin? Used to tell a failed sign-in from a good one. */
+  async loginState(tid, origin) { const all = await Promise.all(this.loginFrames(tid, origin).map(({ frame }) => this.op(tid, 'loginState', {}, null, 3000, frame).catch(() => null))); return all.find((s) => s?.password) ?? { password: false }; }
   async screenshot(tid, signal) {
     await this.settled(tid, signal);
-    const text = await this.op(tid, 'mask', { on: true }, signal);
+    // Every frame hides its own secret fields. A frame that does not answer could be showing something we filled, so then there is no picture.
+    const frames = this.frames(tid), mask = (on, sig) => Promise.all(frames.map(({ frame, top }) => this.op(tid, 'mask', { on }, sig, top ? 12_000 : 2500, frame).catch((e) => { if (top || !on || this.filled.has(frame.frameTreeNodeId)) throw e; return ''; })));
+    const text = (await mask(true, signal)).join('\n');
     try {
       if (this.redactor.found(text)) throw new AgentError('secret_on_page', 'The page is showing a saved secret, so no picture was taken. Use read_page.');
       let img = await this.wc(tid).capturePage(undefined, { stayHidden: true });
       if (img.isEmpty()) throw new AgentError('page_busy', 'The page has not been drawn yet. Try again.');
       if (img.getSize().width > 1280) img = img.resize({ width: 1280, quality: 'good' });
       return { image: img.toJPEG(80).toString('base64'), mimeType: 'image/jpeg' };
-    } finally { this.op(tid, 'mask', { on: false }).catch(() => {}); }
+    } finally { mask(false).catch(() => {}); }
   }
 }

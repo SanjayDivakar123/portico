@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- Fix: the offer to save a password never appeared after pressing Next, on pages without a form, or before a vault existed. It now covers two-step sign-ins, script-driven buttons, Enter, single-page sites, shadow DOM and same-site sign-in frames, and stays through the redirects after signing in.
+- Added: the offer can set up or unlock the vault and then saves without retyping.
+- Added: Update when a password changed. The old one is kept with the login.
+- Added: Never for This Site.
+- Saved logins can be filled inside a sign-in frame of the same site. Agent screenshots now mask secret fields inside frames too.
+
 ## 0.2.1
 
 - Portico is signed with a Developer ID and notarized by Apple.

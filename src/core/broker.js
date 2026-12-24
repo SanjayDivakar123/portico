@@ -92,9 +92,9 @@ export class Broker extends EventEmitter {
   async list(agent, kind, origin, signal) {
     const level = await this.#ready(agent, kind, 'list', signal);
     let items;
-    if (kind === 'login') items = this.vault.logins().filter((l) => (level === 'allow' && !origin) || l.origin === origin).map((l) => ({ id: l.id, title: l.title, site: l.origin, username: l.username }));
+    if (kind === 'login') items = this.vault.logins().filter((l) => (level === 'allow' && !origin) || [origin].flat().includes(l.origin)).map((l) => ({ id: l.id, title: l.title, site: l.origin, username: l.username }));
     else items = this.vault.cards().map((c) => ({ id: c.id, label: c.label, brand: c.brand, last4: c.last4 }));
-    this.audit.add({ agent: agent.name, agentId: agent.id, action: 'list', kind, site: origin, outcome: `${items.length} shown` });
+    this.audit.add({ agent: agent.name, agentId: agent.id, action: 'list', kind, site: [origin].flat()[0], outcome: `${items.length} shown` });
     return items;
   }
 
@@ -111,7 +111,7 @@ export class Broker extends EventEmitter {
   async fill(agent, kind, itemId, target, signal) {
     let level = await this.#ready(agent, kind, 'fill', signal);
     let item = this.#item(kind, itemId);
-    const origin = target.origin();
+    const origin = target.origin(item);
     const log = (outcome) => this.audit.add({ agent: agent.name, agentId: agent.id, action: 'fill', kind, item: item.title ?? item.label, itemId, site: origin, outcome });
     if (!origin || !originIsSecure(origin)) { log('blocked: page is not secure'); throw new AgentError('insecure_page', 'Saved items are only filled into secure (https) pages.'); }
     if (kind === 'login' && item.origin !== origin) { log('blocked: wrong site'); throw new AgentError('wrong_site', `That login belongs to ${item.origin}. This page is ${origin}. It was not filled.`); }
@@ -125,7 +125,7 @@ export class Broker extends EventEmitter {
       // Everything may have changed while the prompt was open.
       if (!this.vault.unlocked) throw new AgentError('locked', 'The vault was locked.');
       if (this.level(agent, kind, 'fill') === 'off') throw this.#off(agent, kind, 'fill');
-      if (target.origin() !== origin) { log('blocked: page changed'); throw new AgentError('wrong_site', 'The page changed to another site. Nothing was filled.'); }
+      if (target.origin(item) !== origin) { log('blocked: page changed'); throw new AgentError('wrong_site', 'The page changed to another site. Nothing was filled.'); }
       item = this.#item(kind, itemId);
       if (r.remember && newSite) this.vault.setCardSites(itemId, [...item.origins, origin]);
     }

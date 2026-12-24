@@ -43,3 +43,13 @@ export function originIsSecure(origin) {
     return u.protocol === 'https:' || (u.protocol === 'http:' && LOOPBACK.has(u.hostname));
   } catch { return false; }
 }
+
+/** Same owner, going by the registrable part of the name. Errs on the side of "no" for names like shop.co.uk. */
+export function sameSite(a, b) {
+  try {
+    const [x, y] = [new URL(a), new URL(b)]; if (x.hostname === y.hostname) return true; if (x.protocol !== y.protocol || [x, y].some((u) => /^[\d.]+$|^\[|^[^.]+$/.test(u.hostname))) return false;
+    const p = x.hostname.split('.'), q = y.hostname.split('.'), n = p.at(-1).length === 2 && (p.at(-2)?.length ?? 0) <= 3 ? 3 : SHARED.test(x.hostname) ? 3 : 2;
+    return p.length >= n && q.length >= n && p.slice(-n).join('.') === q.slice(-n).join('.');
+  } catch { return false; }
+}
+const SHARED = /\.(github\.io|gitlab\.io|vercel\.app|netlify\.app|pages\.dev|workers\.dev|web\.app|firebaseapp\.com|herokuapp\.com|blogspot\.com|myshopify\.com|appspot\.com|azurewebsites\.net|cloudfront\.net|amazonaws\.com|onrender\.com|fly\.dev|replit\.app|glitch\.me|wordpress\.com|wixsite\.com|webflow\.io|ngrok\.io|ngrok-free\.app|trycloudflare\.com|ts\.net|uk\.com|us\.com|eu\.com)$/;
