@@ -17,7 +17,7 @@ function mcp(profile = 'default') {
 const ref = (text, re) => /\[(e\d+)\]/.exec(text.split('\n').find((l) => re.test(l)) ?? '')?.[1];
 const p = await puppet();
 const back = async () => { await p.ui('at', '', { x: 0.08, y: 0.105 }); await sleep(700); };
-const openAgents = async () => { for (let i = 0; i < 3; i++) { await p.tap('Menu'); await sleep(700); await p.tap('Agents', { type: 'button' }); await sleep(600); if (await p.gone('Menu', { wait: 1 }) || await p.has('Pair an Agent', { wait: 1 })) return; console.log('     (menu tap missed, trying again)'); await p.ui('activate'); await p.ui('swipe', '', { from: [0.5, 0.1], to: [0.5, 0.12] }).catch(() => {}); } };
+const openAgents = async () => { for (let i = 0; i < 3; i++) { await p.tap('Menu'); await sleep(700); await p.tap('Agents', { type: 'button' }); await sleep(600); if (await p.has('pair', { wait: 2 })) return; console.log('     (menu tap missed, trying again)'); await p.ui('activate'); await p.ui('swipe', '', { from: [0.5, 0.1], to: [0.5, 0.12] }).catch(() => {}); } };
 async function pair(name, profile = 'default') {
   await p.tap('pair'); await p.tap('agent-name'); await p.type(`${name}\n`);
   const cmd = (await p.label('pair-command')).label; if (profile === 'default') shot('20-pair');
@@ -103,7 +103,7 @@ const page=await call('read_page',{tab_id:t.tab_id});console.log('The shop says:
   // ---- locked vault, two agents, removal
   await p.ui('home'); await sleep(1500); await p.ui('activate'); await sleep(1500); f = fill('card', ci[0].id, K); check('leaving the app locked the vault', await p.has('The vault is locked', { wait: 8 })); await sleep(900); shot('32-locked'); await p.tap('Unlock'); await sleep(1500); bio(); f = await f; check('unlocking lets it continue', /Filled/.test(f.text), f.text);
   await openAgents(); const two = await pair('Codex', 'two'); check('a second agent pairs', two.r.status === 0, two.r.stderr); const b = mcp('two'); check('agents cannot see each other\'s tabs', (await b.call('list_tabs')).json().tabs.length === 0 && /^no_tab/.test((await b.call('read_page', { tab_id: K })).text)); check('a new agent starts with vault off', /^not_allowed/.test((await b.call('fill_saved_item', { kind: 'card', item_id: ci[0].id, tab_id: (await b.call('open_tab', { url: `${s.url}/checkout` })).json().tab_id })).text));
-  await p.tap('Done', { type: 'button' }); await p.ui('swipe', '', { from: [0.5, 0.12], to: [0.5, 0.95] }); await sleep(900); await openAgents(); await p.tap('agent-Claude'); await p.tap('Remove Agent'); await sleep(600); await p.tap('Remove Agent', { last: true }); await sleep(800);
+  await p.tap('Done', { type: 'button' }); await p.ui('swipe', '', { from: [0.5, 0.12], to: [0.5, 0.95] }); await sleep(900); await openAgents(); await p.tap('agent-Claude'); await sleep(700); for (let i = 0; i < 4 && !(await p.has('Remove Agent', { wait: 1 })); i++) await p.ui('swipe', '', { from: [0.02, 0.8], to: [0.02, 0.3] }); await p.tap('Remove Agent'); await sleep(600); await p.tap('Remove Agent', { last: true }); await sleep(800);
   const gone = await a.call('list_tabs'); check('Remove ends its access for good', /no longer accepts/.test(gone.text), gone.text); check('and leaves the other agent alone', !(await b.call('list_tabs')).err);
   await p.tap('Vault Activity'); await sleep(700); shot('33-activity'); check('vault activity lists the uses', await p.has('Claude: filled', { contains: true }));
 } catch (e) { check('ran to the end', false, e.message); shot('error'); console.log((await p.tree().catch(() => '')).slice(0, 6000)); }

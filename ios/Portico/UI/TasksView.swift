@@ -21,9 +21,9 @@ struct TasksView: View {
                     VStack { Spacer(); Text("Tasks you send appear here.").foregroundStyle(pal.mute); Spacer() }.frame(maxWidth: .infinity)
                 } else {
                     List { ForEach(app.tasks.list.reversed()) { t in
-                        NavigationLink(value: t.id) { TaskRow(t: t) }.listRowBackground(pal.card)
+                        NavigationLink(value: t.id) { TaskRow(t: t) }.listRowBackground(pal.card).alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
                             .swipeActions { if t.status.open { Button("Stop") { stop(t) }.tint(Palette.stop) } else { Button("Delete", role: .destructive) { app.tasks.remove(t.id) } } }
-                    } }
+                    } }.contentMargins(.top, 10, for: .scrollContent)
                 }
             }
             .panel().navigationTitle("Tasks").navigationBarTitleDisplayMode(.inline)
@@ -50,7 +50,7 @@ struct TasksView: View {
                 Spacer(minLength: 0)
                 Button("Send") { send(a) }.buttonStyle(MainButton()).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-        }.padding(14).background(pal.frame)
+        }.padding(14).padding(.top, 10).background { VStack(spacing: 0) { LinearGradient(colors: [pal.frame.opacity(0), pal.frame], startPoint: .top, endPoint: .bottom).frame(height: 22); pal.frame }.ignoresSafeArea(edges: .bottom) }
     }
     private func send(_ a: Agent) { do { try app.send(text, to: a, tab: share ? b.current : nil); text = ""; share = false; typing = false } catch { app.message = error.localizedDescription } }
 }

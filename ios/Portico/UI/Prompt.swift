@@ -20,6 +20,7 @@ struct PromptCard: View {
     @State private var armed = false
     @State private var remember = false
     @State private var problem: String?
+    @State private var height: CGFloat = 320
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -42,9 +43,9 @@ struct PromptCard: View {
                     Button { yes() } label: { Text(p.type == .unlock ? "Unlock" : "Allow Once").frame(maxWidth: .infinity) }.buttonStyle(MainButton()).disabled(!armed)
                 }
                 if more > 0 { Text("\(more) more waiting").font(.footnote).foregroundStyle(pal.mute).frame(maxWidth: .infinity) }
-            }.padding(20)
+            }.padding(20).onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         }
-        .scrollBounceBehavior(.basedOnSize).fixedSize(horizontal: false, vertical: true).frame(maxHeight: 640, alignment: .bottom)
+        .scrollBounceBehavior(.basedOnSize).frame(maxHeight: min(height, 640))
         .background(pal.card, in: .rect(cornerRadius: 28, style: .continuous)).frame(maxWidth: 480).padding(10)
         .accessibilityAddTraits(.isModal)
         .task {
