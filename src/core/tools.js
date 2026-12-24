@@ -103,6 +103,11 @@ export function buildMcpServer({ agent, registry, tasks, activity, broker, drive
   });
   tool('reveal_saved_item', { title: 'Read a saved value', description: 'Get the actual value of a saved field. Needs its own permission, which is usually off. Prefer fill_saved_item.', input: { kind, item_id: z.string().max(60), field: z.enum(['username', 'password', 'number', 'exp', 'cvc', 'holder']) }, label: 'Asking for a saved value' }, async ({ kind: k, item_id, field }, signal) => broker.reveal(agent, k, item_id, field, signal));
 
+  const one = { site: z.string().max(2000).describe('Exact address of the site, for example https://example.com'), username: z.string().max(300).optional(), password: z.string().max(2000), title: z.string().max(120).optional() };
+  tool('save_login', { title: 'Save a login', description: 'Save a login the user gave you to their password vault. For several, pass them together in logins so the user reviews one list. Needs its own permission, which is usually off. Changing an existing login always asks the user. You cannot delete logins, and saving does not let you read or fill them. Never save a login the user did not ask you to save, and do not repeat passwords in progress lines or results.', input: { site: one.site.optional(), username: one.username, password: one.password.optional(), title: one.title, logins: z.array(z.object(one)).max(100).optional() }, label: 'Saving a login' }, async ({ logins, ...single }, signal) => {
+    const lines = await broker.save(agent, [...(single.site || single.password ? [single] : []), ...(logins ?? [])], signal); return lines.join('\n');
+  });
+
   // ---- tasks
   const task = (t) => ({ task_id: t.id, task: t.text, status: t.status, ...(t.tab ? { attached_tab: { tab_id: t.tab.id, title: t.tab.title, url: t.tab.url } } : {}) });
   tool('wait_for_task', { title: 'Wait for a task', description: 'Wait for the next task the user gives you in the browser. Returns none after the wait; call again to keep listening.', input: { seconds: z.number().min(0).max(50).optional() }, visible: false, work: false }, async ({ seconds = 25 }, signal) => {

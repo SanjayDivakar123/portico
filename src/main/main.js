@@ -38,6 +38,12 @@ if (profile) app.setPath('userData', path.resolve(profile));
 if (!app.requestSingleInstanceLock()) app.quit();
 protocol.registerSchemesAsPrivileged([{ scheme: 'portico-ui', privileges: { standard: true, secure: true } }]);
 
+// Without this, Electron shows a dialog that freezes the whole browser. Only where it went wrong is written down, never the message, which can quote data.
+process.on('uncaughtException', (e) => {
+  const at = String(e?.stack ?? '').split('\n').filter((l) => /^\s+at /.test(l)).slice(0, 6).join('\n').replaceAll(nodeOs.homedir(), '~'); console.error(e);
+  try { const f = path.join(app.getPath('userData'), 'errors.log'); if (fs.existsSync(f) && fs.statSync(f).size > 200_000) fs.rmSync(f); fs.appendFileSync(f, `${new Date().toISOString()} ${app.getVersion()} ${e?.name} ${e?.code ?? ''}\n${at}\n`, { mode: 0o600 }); } catch {}
+});
+
 let importer, imported = null, bookmarks, leases, updater;
 let win, shellView, overlayView, peekView, peek, browser, driver, vault, registry, audit, broker, tasks, activity, server, redactor;
 let overlay = { mode: null }, pagePrompts = [], offers, find = null, remoteError = null, connectorPath, quitting = false;
@@ -56,7 +62,7 @@ const start = async () => {
   redactor = new Redactor();
   tasks = new Tasks(path.join(dir, 'tasks.json'));
   activity = new Activity(registry);
-  broker = new Broker({ vault, registry, audit, redactor });
+  broker = new Broker({ vault, registry, audit, redactor, tasks });
 
   bookmarks = new Bookmarks(path.join(dir, 'bookmarks.json'));
   // Tests point this at made-up profiles.
@@ -140,7 +146,7 @@ const start = async () => {
 
   win.on('resize', () => browser.layout());
   for (const e of ['resized', 'moved']) win.on(e, () => { if (!win.isFullScreen()) { browser.ui.bounds = win.getBounds(); browser.changed(); } });
-  win.on('close', () => { quitting = true; vault.lock(); browser.save(); });
+  win.on('close', () => { quitting = true; vault.lock(); browser.trySave(); });
   win.on('closed', () => app.quit());
   for (const e of ['enter-full-screen', 'leave-full-screen']) win.on(e, () => { peek.sync(); push(); });
   nativeTheme.on('updated', () => win.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#1b201e' : '#dde5e0'));
@@ -193,7 +199,7 @@ async function setRemote(address) {
 const tidyGrants = () => vault.dropGrants(new Set(registry.list().map((a) => a.tokenHash)));
 function syncHints() {
   tidyGrants();
-  for (const a of registry.list()) { const g = vault.grant(a.tokenHash), hint = { passwords: g.passwords.access, cards: g.cards.access }; if (JSON.stringify(hint) !== JSON.stringify(a.hint)) registry.update(a.id, { hint }); }
+  for (const a of registry.list()) { const g = vault.grant(a.tokenHash), hint = { passwords: g.passwords.access, cards: g.cards.access, save: g.passwords.save }; if (JSON.stringify(hint) !== JSON.stringify(a.hint)) registry.update(a.id, { hint }); }
 }
 const attention = () => { if (broker.prompts().length && !win.isFocused()) app.dock?.bounce('informational'); };
 
@@ -211,7 +217,7 @@ function state() {
     spaces: b.spaces.map(({ active, ...s }) => s), spaceId: b.spaceId, ui: b.ui, rects: b.rects(), active: b.space.active, full: win.isFullScreen(),
     tabs: [...b.tabs.values()].map(({ view, ...t }) => ({ ...t, live: !!view, ownerName: names.get(t.owner) ?? null })), splits: b.splits,
     nav: { back: !!wc?.navigationHistory.canGoBack(), forward: !!wc?.navigationHistory.canGoForward() },
-    settings: b.settings, searches: Object.entries(SEARCH).map(([k, v]) => [k, v[0]]), downloads: b.downloads.map(({ file, ...d }) => d),
+    settings: b.settings, searches: Object.entries(SEARCH).map(([k, v]) => [k, v[0]]), unsaved: b.unsaved ?? null, downloads: b.downloads.map(({ file, ...d }) => d),
     activity: activity.current(), find, saveOffer: offers.view(),
     vault: { exists: vault.exists, unlocked: vault.unlocked, here: vault.unlocked && b.active ? vault.logins().filter((l) => driver.loginOrigins(b.active.id).includes(l.origin)).length : 0 },
     agents: registry.list().map(({ tokenHash, hint, ...a }) => ({ ...a, busy: activity.current().some((x) => x.agentId === a.id), hint, grant: vault.unlocked ? vault.grant(tokenHash) : null })),
@@ -320,7 +326,7 @@ const api = {
     const i = pagePrompts.findIndex((p) => p.id === pid);
     if (i >= 0) { pagePrompts.splice(i, 1)[0].answer(!!yes); showOverlay(); return; }
     const p = broker.prompts().find((x) => x.id === pid); if (p?.type === 'unlock' && yes) throw new Error('Enter the passphrase.');
-    broker.decide(pid, yes === true, { remember: opts?.remember === true });
+    broker.decide(pid, yes === true, { remember: opts?.remember === true, keep: Array.isArray(opts?.keep) ? opts.keep : null });
   },
   // vault
   vaultCreate: (p) => vault.create(p), vaultUnlock: (p) => vault.unlock(p), vaultLock: () => vault.lock(), vaultPass: (a, b) => vault.changePassphrase(a, b),
@@ -363,7 +369,8 @@ const api = {
   // updates
   updateCheck: () => updater.check({ manual: true }), updateDownload: () => updater.download(),
   updateInstall: async () => { await updater.install(profile ? [`--profile-dir=${path.resolve(profile)}`] : []); app.quit(); },
-  moveApp: () => { if (!app.isPackaged) return; browser.save(); if (!app.moveToApplicationsFolder({ conflictHandler: (kind) => { if (kind === 'exists') return true; throw new Error('Quit the other copy of Portico first, then try again.'); } })) throw new Error('macOS did not move Portico. Quit it and drag it to Applications yourself.'); },
+  moveApp: () => { if (!app.isPackaged) return; browser.trySave(); if (!app.moveToApplicationsFolder({ conflictHandler: (kind) => { if (kind === 'exists') return true; throw new Error('Quit the other copy of Portico first, then try again.'); } })) throw new Error('macOS did not move Portico. Quit it and drag it to Applications yourself.'); },
+  peekSave: (pid, n) => broker.peek(pid, n), pastPassword: (i) => vault.login(i)?.past?.[0]?.password ?? '', restorePassword: (i) => vault.restoreLogin(i),
   audit: () => audit.recent(),
   copyText: (s) => clipboard.writeText(String(s)),
 };

@@ -60,6 +60,12 @@ export class Tasks extends EventEmitter {
     for (const t of this.#tasks) if (OPEN.has(t.status) && filter(t)) { t.status = 'stopped'; t.ended = Date.now(); n++; }
     if (n) this.#changed();
   }
+  /** Takes a saved password out of the stored text of every task. */
+  redact(clean) {
+    let hit = false; const fix = (s) => { const c = s && clean(s); if (c !== s) hit = true; return c; };
+    for (const t of this.#tasks) { t.text = fix(t.text); t.result = fix(t.result); for (const p of t.progress) p.text = fix(p.text); }
+    if (hit) this.#changed();
+  }
   remove(taskId) { this.#tasks = this.#tasks.filter((t) => t.id !== taskId || OPEN.has(t.status)); this.#changed(); }
   openTabFor(agentId, tabId) { return this.#tasks.some((t) => t.agentId === agentId && t.tab?.id === tabId && OPEN.has(t.status)); }
 }

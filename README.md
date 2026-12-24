@@ -55,6 +55,7 @@ Set per agent, under Agents:
 | Passwords | Off / Ask every time / Allow | Off |
 | Cards | Off / Ask every time / Allow | Off |
 | See the actual password or card number | Off / Ask every time / Allow | Off |
+| Save new passwords | Off / Ask every time / Allow | Off |
 
 - With **Allow** or **Ask**, the browser fills the page. The agent is told which fields were filled, not the values.
 - A password only fills on the exact site it was saved for.

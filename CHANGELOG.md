@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+- Fix: one failed write to the profile folder could freeze the whole browser behind an error dialog. It now tries again, tells you in the sidebar if tabs cannot be saved, and keeps running.
+- Added: agents can save logins (`save_login`), with their own permission per agent: Off, Ask every time or Allow. Off by default and independent of filling and reading. Changing an existing login always asks.
+- Added: Undo Change for a replaced password.
+- Saved passwords are removed from stored task text, progress and results.
+- Errors about missing permissions name the switch and where to find it.
+
 ## 0.3.0
 
 - Fix: the offer to save a password never appeared after pressing Next, on pages without a form, or before a vault existed. It now covers two-step sign-ins, script-driven buttons, Enter, single-page sites, shadow DOM and same-site sign-in frames, and stays through the redirects after signing in.

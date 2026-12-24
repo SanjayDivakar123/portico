@@ -43,6 +43,15 @@ A random key encrypts the contents (AES-256-GCM). The passphrase wraps that key 
 
 A tab's owner is what gives an agent access to it, and what the tag in the sidebar shows. Both end together: when the task the tab was opened in finishes, fails or is stopped, or after five minutes without a call outside a task. Not while a call is running or a question is waiting for the person.
 
+## Agents saving passwords
+
+- `save_login` has its own permission, stored in the encrypted vault like the others and checked in the main process. It gives no right to list, fill or read logins. There is no tool to delete one, and none to approve, unlock or change a permission.
+- Only `https` addresses. The exact origin is stored and shown.
+- Replacing a password always asks, even with Allow and even if the new one equals the old, so an agent cannot use it to test guesses. The last five are kept inside the vault.
+- With Allow, an agent can find out that a site and user name already exist, because then it asks.
+- The prompt data holds no passwords. Show fetches one from the main process into the browser's own window.
+- After saving, the password is removed from stored tasks and hidden from later tool output. The agent, its AI provider and its own logs have already seen it.
+
 ## Offering to save a password
 
 - Page code runs in an isolated world in every frame and notes who wrote each field: the person (trusted input events), an agent, or the vault. Only what the person typed is offered.

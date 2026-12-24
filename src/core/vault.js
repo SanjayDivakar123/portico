@@ -93,11 +93,12 @@ export class Vault extends EventEmitter {
   grant(agentKey) {
     this.#need();
     const g = Object.hasOwn(this.#data.grants, agentKey) ? this.#data.grants[agentKey] : null;
-    return { passwords: { ...NO_ACCESS, ...g?.passwords }, cards: { ...NO_ACCESS, ...g?.cards } };
+    return { passwords: { ...NO_ACCESS, save: 'off', ...g?.passwords }, // save: may add logins. Separate from using them
+      cards: { ...NO_ACCESS, ...g?.cards } };
   }
   setGrant(agentKey, kind, field, level) {
     this.#need();
-    if (!['passwords', 'cards'].includes(kind) || !['access', 'reveal'].includes(field) || !LEVELS.includes(level)) throw new Error('Bad permission.');
+    if (!['passwords', 'cards'].includes(kind) || !(kind === 'passwords' ? ['access', 'reveal', 'save'] : ['access', 'reveal']).includes(field) || !LEVELS.includes(level)) throw new Error('Bad permission.');
     const g = this.grant(agentKey);
     g[kind][field] = level;
     this.#data.grants[agentKey] = g;
@@ -151,6 +152,8 @@ export class Vault extends EventEmitter {
     this.#put('cards', item);
     return item.id;
   }
+  /** Swaps the current password with the one it replaced. */
+  restoreLogin(itemId) { const l = this.login(itemId); if (!l?.past?.length) throw new Error('There is no earlier password.'); return this.saveLogin({ ...l, password: l.past[0].password }); }
   setCardSites(cardId, origins) {
     const c = this.card(cardId);
     if (!c) throw new Error('No such card.');

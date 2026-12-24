@@ -1,4 +1,12 @@
 {
+ "0.4.0": [
+  "Agents can save logins you give them. Turn it on per agent under Agents: Save new passwords (Off, Ask every time, Allow). It is off at first.",
+  "Several logins are reviewed in one list. Passwords stay hidden until you press Show, and you can leave some out.",
+  "Changing a saved password always asks, and Undo Change brings the earlier one back.",
+  "Fixed: a failed write to disk could freeze the browser.",
+  "Once saved, the password is removed from the stored task text.",
+  "When something is switched off, agents now get told which switch it is, so they can tell you."
+ ],
  "0.3.0": [
   "Fixed: the offer to save a password never appeared on sites with a Next button or no form. It now works there, and on two-step sign-ins, single-page sites and sign-in frames.",
   "If you have no vault yet, the offer sets one up and saves without retyping. A locked vault is unlocked first.",
