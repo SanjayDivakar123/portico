@@ -23,7 +23,7 @@ export class Browser extends EventEmitter {
     this.settings = { search: 'google', archiveHours: 12, lockMinutes: 60, remote: null, ...s?.settings };
     this.ui = { sidebar: 252, hidden: false, panel: false, view: 'page', ...s?.ui, view: 'page' };
     this.history = readJson(this.historyFile, []);
-    this.strips = 0; this.agentLive = new Map(); this.sessions = new Set(); this.downloads = [];
+    this.strips = 0; this.menuOpen = 0; this.mouseDown = false; this.agentLive = new Map(); this.sessions = new Set(); this.downloads = [];
     setInterval(() => this.archiveOld(), 10 * 60_000).unref();
     this.archiveOld();
   }
@@ -108,6 +108,7 @@ export class Browser extends EventEmitter {
         if (r.ok && /^image\//.test(type) && b.length < 80_000) up({ favicon: `data:${type.split(';')[0]};base64,${b.toString('base64')}` });
       } catch {}
     });
+    wc.on('before-mouse-event', (_e, m) => { this.mouseDown = m.type === 'mouseDown' || (m.type !== 'mouseUp' && !!m.modifiers?.some((x) => /buttondown/i.test(x))); });
     wc.on('audio-state-changed', (e) => up({ audible: e.audible }, live));
     wc.on('focus', () => { const s = this.splitOf(t.id); if (s && this.space.active !== t.id && s.ids.includes(this.space.active)) { this.space.active = t.id; this.layout(); } });
     wc.on('found-in-page', (_e, r) => this.emit('found', r));
@@ -234,11 +235,12 @@ export class Browser extends EventEmitter {
         else { if (mode === 'back') root.addChildView(t.view, 0); else root.addChildView(t.view); t.view.setVisible(true); }
       }
     }
-    if (this.overlayView.getVisible()) root.addChildView(this.overlayView);
+    if (this.overlayView.getVisible()) root.addChildView(this.overlayView); else this.peek?.raise(root);
     this.changed();
   }
 
   // ---- menus
+  pop(menu) { this.menuOpen++; menu.popup({ window: this.win, callback: () => { this.menuOpen = Math.max(0, this.menuOpen - 1); } }); }
   pageMenu(t, wc, p) {
     const items = [];
     if (webOrigin(p.linkURL)) items.push({ label: 'Open Link in New Tab', click: () => this.create({ url: p.linkURL, background: true, after: t.pinned ? null : t.id }) },
@@ -249,11 +251,11 @@ export class Browser extends EventEmitter {
     else if (p.selectionText) items.push({ role: 'copy' }, { label: `Search for “${p.selectionText.trim().slice(0, 24)}”`, click: () => this.create({ url: this.searchUrl(p.selectionText.trim()) }) });
     else if (!p.linkURL) items.push({ label: 'Back', enabled: wc.navigationHistory.canGoBack(), click: () => this.nav('back', t.id) }, { label: 'Forward', enabled: wc.navigationHistory.canGoForward(), click: () => this.nav('forward', t.id) }, { label: 'Reload', click: () => this.nav('reload', t.id) }, { type: 'separator' }, { label: 'Copy Page Address', click: () => clipboard.writeText(t.url) });
     items.push({ type: 'separator' }, { label: 'Inspect', click: () => wc.inspectElement(p.x, p.y) });
-    Menu.buildFromTemplate(items).popup({ window: this.win });
+    this.pop(Menu.buildFromTemplate(items));
   }
   tabMenu(tid) {
     const t = this.tabs.get(tid); if (!t) return; const s = this.splitOf(tid), a = this.active;
-    Menu.buildFromTemplate([
+    this.pop(Menu.buildFromTemplate([
       { label: t.pinned ? 'Unpin' : 'Pin', click: () => this.move(tid, { pinned: !t.pinned }) },
       ...(t.pinned ? [{ label: 'Set Current Page as Pinned Page', enabled: t.url !== t.home, click: () => { t.home = t.url; this.changed(); } }] : []),
       s ? { label: 'Leave Split View', click: () => this.unsplit(tid) } : { label: 'Open in Split View', enabled: !!a && a.id !== tid, click: () => this.split(a.id, tid) },
@@ -263,7 +265,7 @@ export class Browser extends EventEmitter {
       { label: 'Move to Space', enabled: this.spaces.length > 1, submenu: this.spaces.filter((x) => x.id !== t.spaceId).map((x) => ({ label: x.name, click: () => { const act = this.space.active === tid; this.splits = this.splits.filter((q) => !q.ids.includes(tid)); if (act) this.space.active = null; if (t.view && x.own !== this.space.own) this.unload(t); t.spaceId = x.id; this.layout(); } })) },
       { type: 'separator' },
       { label: t.pinned ? 'Remove Pinned Tab' : 'Close', click: () => { t.pinned = false; this.close(tid); } },
-    ]).popup({ window: this.win });
+    ]));
   }
 
   // ---- typed input

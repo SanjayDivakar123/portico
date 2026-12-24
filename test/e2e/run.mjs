@@ -14,7 +14,7 @@ const step = async (name, fn) => { try { await fn(); console.log(`ok   ${++n} ${
 const start = async () => {
   app = await _electron.launch({ executablePath: electronPath, args: [ROOT, `--profile-dir=${profile}`] });
   app.process().stderr.on('data', (d) => { const s = String(d); if (/Error|Unhandled/i.test(s) && !/DevTools|gpu|ssl|task_policy/i.test(s)) console.log('  [app]', s.trim().slice(0, 400)); });
-  await until(async () => (await app.evaluate(({ webContents }) => webContents.getAllWebContents().filter((w) => w.getURL().startsWith('portico-ui') && !w.isLoading()).length)) === 2, 'ui');
+  await until(async () => (await app.evaluate(({ webContents }) => webContents.getAllWebContents().filter((w) => w.getURL().startsWith('portico-ui') && !w.isLoading()).length)) === 3, 'ui');
   await sleep(500);
 };
 const inUi = (page, code) => app.evaluate(({ webContents }, [p, c]) => webContents.getAllWebContents().find((w) => w.getURL().includes(p)).executeJavaScript(c, true), [page, code]);

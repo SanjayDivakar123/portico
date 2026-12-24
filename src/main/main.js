@@ -13,6 +13,7 @@ import { Activity } from '../core/activity.js';
 import { AgentServer } from '../core/server.js';
 import { id, webOrigin, originIsSecure, readJson } from '../core/util.js';
 import { Browser, Driver, SEARCH } from './browser.js';
+import { Peek } from './peek.js';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const UI = 'portico-ui://app/';
@@ -30,7 +31,7 @@ if (profile) app.setPath('userData', path.resolve(profile));
 if (!app.requestSingleInstanceLock()) app.quit();
 protocol.registerSchemesAsPrivileged([{ scheme: 'portico-ui', privileges: { standard: true, secure: true } }]);
 
-let win, shellView, overlayView, browser, driver, vault, registry, audit, broker, tasks, activity, server, redactor;
+let win, shellView, overlayView, peekView, peek, browser, driver, vault, registry, audit, broker, tasks, activity, server, redactor;
 let overlay = { mode: null }, pagePrompts = [], saveOffer = null, find = null, remoteError = null, connectorPath, quitting = false;
 
 // Links from other apps, for example: open -a Portico https://example.com
@@ -68,10 +69,13 @@ const start = async () => {
   shellView = new WebContentsView({ webPreferences: uiPrefs });
   overlayView = new WebContentsView({ webPreferences: { ...uiPrefs, transparent: true } });
   overlayView.setBackgroundColor('#00000000'); overlayView.setVisible(false);
-  win.contentView.addChildView(shellView); win.contentView.addChildView(overlayView);
-  for (const v of [shellView, overlayView]) { v.webContents.on('will-navigate', (e) => e.preventDefault()); v.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); }
+  peekView = new WebContentsView({ webPreferences: { ...uiPrefs, transparent: true } });
+  peekView.setBackgroundColor('#00000000'); peekView.setVisible(false);
+  for (const v of [shellView, peekView, overlayView]) win.contentView.addChildView(v);
+  for (const v of [shellView, peekView, overlayView]) { v.webContents.on('will-navigate', (e) => e.preventDefault()); v.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); }
 
   browser = new Browser({ dir, win, shellView, overlayView });
+  peek = browser.peek = new Peek({ win, view: peekView, browser, cursor: () => screen.getCursorScreenPoint(), blocked: () => overlayView.getVisible() });
   driver = new Driver(browser, redactor);
   browser.on('session', setupSession);
 
@@ -103,8 +107,8 @@ const start = async () => {
   ipcMain.on('page-op-result', (e, r) => driver.onResult(e, r));
   ipcMain.on('page-login', onPageLogin);
   ipcMain.handle('ui', async (e, name, args) => {
-    // Only our two windows, and only their top frame, may call these.
-    const ours = e.sender === shellView.webContents || e.sender === overlayView.webContents;
+    // Only our own views, and only their top frame, may call these.
+    const ours = [shellView, overlayView, peekView].some((v) => v.webContents === e.sender);
     if (!ours || e.senderFrame !== e.sender.mainFrame || !e.senderFrame.url.startsWith(UI) || !Object.hasOwn(api, name)) return { error: 'Not allowed.' };
     try { return { value: await api[name](...args) }; } catch (err) { return { error: err.message }; }
   });
@@ -113,10 +117,11 @@ const start = async () => {
   for (const e of ['resized', 'moved']) win.on(e, () => { if (!win.isFullScreen()) { browser.ui.bounds = win.getBounds(); browser.changed(); } });
   win.on('close', () => { quitting = true; vault.lock(); browser.save(); });
   win.on('closed', () => app.quit());
-  for (const e of ['enter-full-screen', 'leave-full-screen']) win.on(e, push);
+  for (const e of ['enter-full-screen', 'leave-full-screen']) win.on(e, () => { peek.sync(); push(); });
   nativeTheme.on('updated', () => win.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#1b201e' : '#dde5e0'));
   buildMenu();
-  await Promise.all([shellView.webContents.loadURL(`${UI}shell.html`), overlayView.webContents.loadURL(`${UI}overlay.html`)]);
+  await Promise.all([shellView.webContents.loadURL(`${UI}shell.html`), overlayView.webContents.loadURL(`${UI}overlay.html`), peekView.webContents.loadURL(`${UI}peek.html`)]);
+  peek.sync();
   if (browser.active) browser.activate(browser.active.id); else browser.layout();
   ready = true; for (const u of waitingUrls.splice(0)) openUrl(u);
 };
@@ -172,7 +177,7 @@ const attention = () => { if (broker.prompts().length && !win.isFocused()) app.d
 
 // ---- shared state for the two UI pages
 let timer = null;
-function push() { if (!timer && !quitting) timer = setTimeout(() => { timer = null; if (win.isDestroyed()) return; const s = state(); shellView.webContents.send('state', s); if (overlayView.getVisible()) overlayView.webContents.send('state', overlayState(s)); }, 16); }
+function push() { if (!timer && !quitting) timer = setTimeout(() => { timer = null; if (win.isDestroyed()) return; const s = state(); shellView.webContents.send('state', s); peekView.webContents.send('state', s); if (overlayView.getVisible()) overlayView.webContents.send('state', overlayState(s)); }, 16); }
 function strips() {
   const act = activity.current();
   browser.strips = (act.length ? 1 : 0) + (find ? 1 : 0) + (saveOffer ? 1 : 0);
@@ -248,9 +253,10 @@ const api = {
   clearToday: () => browser.clearToday(), setSpace: (s) => browser.setSpace(s), addSpace: (o) => { overlay = { mode: null }; showOverlay(); browser.addSpace(o); },
   editSpace: (s, o) => { overlay = { mode: null }; showOverlay(); browser.editSpace(s, o); }, removeSpace: (s) => browser.removeSpace(s),
   spaceDialog: (s) => openOverlay({ mode: 'space', space: s }),
-  spaceMenu: (sid) => Menu.buildFromTemplate([{ label: 'Edit Space', click: () => openOverlay({ mode: 'space', space: sid }) }, { label: 'Delete Space', enabled: browser.spaces.length > 1, click: async () => {
-    const n = browser.inSpace(sid).length; const { response } = await dialog.showMessageBox(win, { type: 'question', message: `Delete “${browser.spaces.find((s) => s.id === sid).name}”?`, detail: n ? `Its ${n} tab(s) will close.` : '', buttons: ['Delete', 'Cancel'], defaultId: 1, cancelId: 1 }); if (response === 0) browser.removeSpace(sid); } }]).popup({ window: win }),
-  sidebar: (w) => { browser.ui.sidebar = Math.round(Math.min(420, Math.max(210, +w))); browser.ui.hidden = false; browser.layout(); }, toggleSidebar: () => { browser.ui.hidden = !browser.ui.hidden; win.setWindowButtonVisibility(!browser.ui.hidden); browser.layout(); },
+  spaceMenu: (sid) => browser.pop(Menu.buildFromTemplate([{ label: 'Edit Space', click: () => openOverlay({ mode: 'space', space: sid }) }, { label: 'Delete Space', enabled: browser.spaces.length > 1, click: async () => {
+    const n = browser.inSpace(sid).length; const { response } = await dialog.showMessageBox(win, { type: 'question', message: `Delete “${browser.spaces.find((s) => s.id === sid).name}”?`, detail: n ? `Its ${n} tab(s) will close.` : '', buttons: ['Delete', 'Cancel'], defaultId: 1, cancelId: 1 }); if (response === 0) browser.removeSpace(sid); } }])),
+  sidebar: (w) => { browser.ui.sidebar = Math.round(Math.min(420, Math.max(210, +w))); browser.layout(); }, toggleSidebar: () => { browser.ui.hidden = !browser.ui.hidden; peek.sync({ hint: true }); browser.layout(); },
+  peekHold: (why, on) => { if (!peek.open) return; if (on) peek.hold.add(String(why)); else peek.hold.delete(String(why)); },
   panel: (on) => { browser.ui.panel = on ?? !browser.ui.panel; browser.layout(); if (browser.ui.panel) { shellView.webContents.focus(); shellView.webContents.send('focus-task'); } },
   view: (v) => { browser.ui.view = ['page', 'agents', 'vault', 'activity', 'general'].includes(v) ? v : 'page'; browser.layout(); browser.focusPage(); },
   find: (text, opts = {}) => {
@@ -307,7 +313,7 @@ const api = {
     const origin = driver.origin(t.id), put = (kind, item) => { const data = kind === 'login' ? item : { number: item.number, exp: item.exp, cvc: item.cvc, holder: item.holder }; redactor.add(item.password ?? item.number); driver.fill(t.id, kind, origin, data).catch(() => {}); };
     if (!origin || !originIsSecure(origin)) return;
     const logins = vault.logins().filter((l) => l.origin === origin);
-    Menu.buildFromTemplate([...(logins.length ? logins.map((l) => ({ label: l.username || l.title, click: () => put('login', vault.login(l.id)) })) : [{ label: 'No saved login for this site', enabled: false }]), { type: 'separator' }, ...vault.cards().map((c) => ({ label: `${c.label} (${c.last4})`, click: () => put('card', vault.card(c.id)) })), { type: 'separator' }, { label: 'Passwords and Cards…', click: () => api.view('vault') }]).popup({ window: win });
+    browser.pop(Menu.buildFromTemplate([...(logins.length ? logins.map((l) => ({ label: l.username || l.title, click: () => put('login', vault.login(l.id)) })) : [{ label: 'No saved login for this site', enabled: false }]), { type: 'separator' }, ...vault.cards().map((c) => ({ label: `${c.label} (${c.last4})`, click: () => put('card', vault.card(c.id)) })), { type: 'separator' }, { label: 'Passwords and Cards…', click: () => api.view('vault') }]));
   },
   audit: () => audit.recent(),
   copyText: (s) => clipboard.writeText(String(s)),

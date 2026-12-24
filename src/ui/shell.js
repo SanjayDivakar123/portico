@@ -28,13 +28,13 @@ function TabList({ tabs, s, pinned }) {
   });
   return html`<div class=${`drop ${over ? 'over' : ''}`} onDragOver=${(e) => { e.preventDefault(); if (e.target === e.currentTarget) setOver(true); }} onDragLeave=${() => setOver(false)} onDrop=${() => { setOver(false); if (drag) quiet('move', drag, { pinned }); }}>${rows}</div>`;
 }
-function useDrag(fn) { return { onPointerDown: (e) => { e.currentTarget.setPointerCapture(e.pointerId); }, onPointerMove: (e) => { if (e.currentTarget.hasPointerCapture(e.pointerId)) fn(e.clientX); } }; }
+function useDrag(fn) { return { onPointerDown: (e) => { e.currentTarget.setPointerCapture(e.pointerId); quiet('peekHold', 'grip', true); }, onLostPointerCapture: () => quiet('peekHold', 'grip', false), onPointerMove: (e) => { if (e.currentTarget.hasPointerCapture(e.pointerId)) fn(e.clientX); } }; }
 
 function Sidebar({ s }) {
   const mine = s.tabs.filter((t) => t.spaceId === s.spaceId), pinned = mine.filter((t) => t.pinned), today = mine.filter((t) => !t.pinned), a = s.tabs.find((t) => t.id === s.active);
   const space = s.spaces.find((x) => x.id === s.spaceId), size = useDrag((x) => quiet('sidebar', x)), dl = s.downloads[0];
   return html`<aside class="side" style=${`width:${s.ui.sidebar}px`}>
-    <div class="top"><button class="ib" aria-label="Hide sidebar" title="Hide sidebar (⌘S)" onClick=${() => quiet('toggleSidebar')}><${Icon} n="sidebar" /></button><span class="sp" />
+    <div class="top"><button class="ib" aria-label=${s.ui.hidden ? 'Keep sidebar open' : 'Hide sidebar'} title=${s.ui.hidden ? 'Keep sidebar open (⌘S)' : 'Hide sidebar (⌘S)'} onClick=${() => quiet('toggleSidebar')}><${Icon} n="sidebar" /></button><span class="sp" />
       <button class="ib" aria-label="Back" disabled=${!s.nav.back} onClick=${() => quiet('nav', 'back')}><${Icon} n="back" /></button><button class="ib" aria-label="Forward" disabled=${!s.nav.forward} onClick=${() => quiet('nav', 'forward')}><${Icon} n="forward" /></button>
       <button class="ib" aria-label=${a?.loading ? 'Stop loading' : 'Reload'} disabled=${!a} onClick=${() => quiet('nav', a.loading ? 'stop' : 'reload')}><${Icon} n=${a?.loading ? 'x' : 'reload'} /></button></div>
     <div class="addr"><button class=${`u ${a ? '' : 'none'}`} title=${a?.url ?? ''} onClick=${() => quiet('command', true)}>${a ? host(a.url) : 'Search or enter address'}</button>
@@ -197,11 +197,25 @@ function Main({ s }) {
 }
 const reason = (e) => ({ '-105': 'The address could not be found. Check the spelling.', '-106': 'This Mac is offline.', '-102': 'The site refused the connection.', '-118': 'The site took too long to answer.' }[e.code] ?? (e.code <= -200 && e.code > -300 ? 'The site’s security certificate is not valid, so the page was blocked.' : e.code ? `The page could not be loaded (${e.desc}).` : 'Reload it to continue.'));
 
+/** The sidebar on its own, sliding over the page while the docked one is hidden. */
+function PeekApp() {
+  const [s, setS] = useState(null), [mode, setMode] = useState('closed');
+  useEffect(() => { const off = [window.portico.on('state', setS), window.portico.on('peek', setMode)]; call('state').then(setS);
+    // Keep it open while something in it is being used.
+    const hold = (why, on) => () => quiet('peekHold', why, on), field = (e) => /^(input|textarea|select)$/i.test(e.target.tagName);
+    addEventListener('dragstart', hold('drag', true)); addEventListener('dragend', hold('drag', false)); addEventListener('drop', hold('drag', false));
+    addEventListener('focusin', (e) => field(e) && quiet('peekHold', 'field', true)); addEventListener('focusout', (e) => field(e) && quiet('peekHold', 'field', false));
+    return () => off.forEach((f) => f()); }, []);
+  useEffect(() => { document.body.dataset.peek = mode; if (s) document.body.dataset.color = s.spaces.find((x) => x.id === s.spaceId).color; });
+  if (!s) return null;
+  if (mode === 'hint') return html`<div class="hint" role="status"><${Icon} n="sidebar" /><span>Sidebar hidden. Move the pointer to the left edge to see it, or press ⌘S.</span></div>`;
+  return html`<div class=${s.full ? 'full' : ''}><${Sidebar} s=${s} /></div>`;
+}
 function App() {
   const [s, setS] = useState(null);
   useEffect(() => { const off = window.portico.on('state', setS); call('state').then(setS); return off; }, []);
   useEffect(() => { if (s) document.body.dataset.color = s.spaces.find((x) => x.id === s.spaceId).color; });
   if (!s) return null;
-  return html`<div class=${s.full ? 'full' : ''}>${s.ui.hidden ? null : html`<${Sidebar} s=${s} />`}<${Main} s=${s} key=${s.ui.view === 'page'} /><${Strips} s=${s} />${s.ui.panel ? html`<${Panel} s=${s} />` : null}</div>`;
+  return html`<div class=${s.full ? 'full' : ''}>${s.ui.hidden ? html`<button class="edge" aria-label="Show sidebar" title="Show sidebar (⌘S)" onClick=${() => quiet('toggleSidebar')}><i /></button>` : html`<${Sidebar} s=${s} />`}<${Main} s=${s} key=${s.ui.view === 'page'} /><${Strips} s=${s} />${s.ui.panel ? html`<${Panel} s=${s} />` : null}</div>`;
 }
-render(html`<${App} />`, document.getElementById('app'));
+render(html`<${document.body.dataset.peek ? PeekApp : App} />`, document.getElementById('app'));
