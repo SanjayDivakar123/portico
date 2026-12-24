@@ -77,6 +77,7 @@ struct Via { var taskID: String?, listener: String?, version = 1 }
                 var open = true
                 let finish = { (r: Result<Out, Error>) in if open { open = false; c.resume(with: r) } }
                 let work = Task { @MainActor in
+                    defer { withExtendedLifetime(self) {} } // a stopped call may still be finishing
                     do { finish(.success(try await tool.run(agent, args, op))) } catch { finish(.failure(error)) }
                 }
                 op.whenAborted { work.cancel(); finish(.failure(AgentError.stopped)) }
