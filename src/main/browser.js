@@ -31,8 +31,10 @@ export class Browser extends EventEmitter {
   // ---- persistence
   changed({ save = true } = {}) {
     this.emit('change');
-    if (save && !this.saveTimer) this.saveTimer = setTimeout(() => this.save(), 600);
+    if (save && !this.saveTimer) this.saveTimer = setTimeout(() => this.trySave(), 600);
   }
+  /** A full or read-only disk must not stop the browser. Keep the data in memory, say so, and try again. */
+  trySave() { try { this.save(); if (this.unsaved) { this.unsaved = null; this.emit('change'); } } catch (e) { this.unsaved = e.code === 'ENOSPC' ? 'This Mac is out of disk space, so your tabs are not being saved.' : 'Your tabs could not be saved.'; this.historyDirty = true; this.emit('change'); clearTimeout(this.saveTimer); this.saveTimer = setTimeout(() => this.trySave(), 15_000); } }
   save() {
     clearTimeout(this.saveTimer); this.saveTimer = null;
     const strip = ({ view, loading, error, audible, muted, waiting, ...t }) => t;

@@ -1,5 +1,5 @@
 import test from 'node:test'; import assert from 'node:assert/strict'; import fs from 'node:fs'; import path from 'node:path';
-import { world, PASS, SECRET, CARD, tmp } from './helpers.js'; import { Vault, parseCsv } from '../../src/core/vault.js';
+import { world, PASS, SECRET, CARD, tmp } from './helpers.js'; import { Vault, parseCsv } from '../../src/core/vault.js'; import { writeJson } from '../../src/core/util.js';
 
 test('nothing readable on disk, owner-only file, reopens with the passphrase only', async () => {
   const w = await world(); const f = path.join(w.dir, 'vault.json'); const raw = fs.readFileSync(f, 'utf8');
@@ -28,4 +28,9 @@ test('short passphrases, bad cards and insecure sites are refused', async () => 
 test('csv import', async () => {
   const w = await world(); const rows = parseCsv('name,url,username,password\r\n"A, Inc",https://a.example/login,u,"p""q,1"\r\nbad,http://b.example,u,p\n');
   assert.deepEqual(w.vault.importLogins(rows), { added: 1, skipped: 1 }); assert.equal(w.vault.logins().find((l) => l.title === 'A, Inc').origin, 'https://a.example');
+});
+test('writing survives a temp file that vanishes, and leaves nothing behind when it cannot write', () => {
+  const d = tmp(), f = path.join(d, 'a.json'), real = fs.renameSync; let n = 0; fs.renameSync = (a, b) => { if (!n++) fs.rmSync(a); return real(a, b); };
+  try { writeJson(f, { ok: 1 }); } finally { fs.renameSync = real; } assert.equal(JSON.parse(fs.readFileSync(f)).ok, 1); assert.equal(n, 2);
+  fs.chmodSync(d, 0o500); assert.throws(() => writeJson(f, { ok: 2 })); fs.chmodSync(d, 0o700); assert.deepEqual(fs.readdirSync(d), ['a.json']); assert.equal(JSON.parse(fs.readFileSync(f)).ok, 1);
 });

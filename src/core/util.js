@@ -16,10 +16,13 @@ export function readJson(file, fallback) {
 
 /** Atomic, owner-only write. */
 export function writeFile(file, data) {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, data, { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  for (let n = 1; ; n++) {
+    const tmp = `${file}.${crypto.randomBytes(4).toString('hex')}.new`; // not .tmp: cleaners delete those while they are in use
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); fs.writeFileSync(tmp, data, { mode: 0o600 });
+      fs.renameSync(tmp, file); return;
+    } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch {} if (n >= 3) throw e; }
+  }
 }
 export const writeJson = (file, obj) => writeFile(file, JSON.stringify(obj, null, 1));
 
