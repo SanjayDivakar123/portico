@@ -69,3 +69,8 @@ test('connector: pins the key, pairs once, runs a task, stops its process', asyn
   const t1 = w.tasks.create(agent.id, 'hello'); await until(() => t1.status === 'done'); assert.equal(t1.result, 'got hello');
   let err = ''; p.stderr.on('data', (d) => (err += d)); const t2 = w.tasks.create(agent.id, 'slow'); await until(() => t2.status === 'running'); w.tasks.stop((x) => x.id === t2.id); await until(() => /Stopped by the user/.test(err)); assert.equal(t2.status, 'stopped');
 });
+test('a busy port: stands in elsewhere, and goes back to the usual one when it is free', async (t) => {
+  const w = await world(), port = 41000 + Math.floor(Math.random() * 2000) * 2, block = (await import('node:http')).createServer(); await new Promise((r) => block.listen(port, '127.0.0.1', r)); const { server } = await serve(w, { port }); t.after(() => server.stop());
+  assert.equal(server.port, port + 2); assert.equal(server.usual, port); assert.equal(await server.reclaim(), false); await new Promise((r) => block.close(r)); assert.equal(await server.reclaim(), true); assert.equal(server.port, port);
+  const { token } = w.pair(), r = await fetch(`http://127.0.0.1:${port}/mcp`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) }); assert.equal(r.status, 200); assert.equal(await server.reclaim(), false);
+});

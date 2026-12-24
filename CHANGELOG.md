@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.1
+
+- Fix: paired agents and Macs could not find the browser after another app had taken its port. The port is now remembered, waited for at start, and taken back when it is free. Settings says so meanwhile.
+
 ## 0.8.0
 
 - Added: sync between your own Macs over Tailscale or the local network. Paired with a one-time code, encrypted, no server. Spaces, pinned and open tabs, bookmarks, search engine, tab clean-up time, "never save" sites and the list of extensions.

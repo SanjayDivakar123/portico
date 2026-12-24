@@ -108,12 +108,15 @@ const start = async () => {
   const connectorSource = app.isPackaged ? path.join(process.resourcesPath, 'connector/portico-agent.mjs') : path.join(ROOT, 'connector/portico-agent.mjs');
   connectorPath = path.join(dir, 'connector/portico-agent.mjs');
   fs.mkdirSync(path.dirname(connectorPath), { recursive: true }); fs.copyFileSync(connectorSource, connectorPath);
-  server = new AgentServer({ registry, tasks, activity, broker, driver, redactor, dir, connectorFile: connectorSource });
+  server = new AgentServer({ registry, tasks, activity, broker, driver, redactor, dir, connectorFile: connectorSource, port: Number.isInteger(browser.settings.port) ? browser.settings.port : 7810 });
   sync = server.sync = new Sync({ file: path.join(dir, 'sync.json'), vault, name: nodeOs.hostname().replace(/\.(local|lan|home|ts\.net).*$/, '').replace(/-/g, ' '), data: syncData({ browser, bookmarks, vault, extensions, searches: SEARCH }) });
   if (browser.first && sync.active) sync.restore();
   sync.addListener('change', push); let soon = null; const look = () => { soon ??= setTimeout(() => { soon = null; if (!quitting) try { sync.scan(); } catch (e) { console.error(e); } }, 1500); }; for (const e of [browser, bookmarks, vault, extensions]) e.on('change', look);
   await server.start().catch((e) => { remoteError = `Agents cannot connect: ${e.message}`; });
+  // Keep the port from now on. If something else has it, stand in elsewhere and take it back when it is free.
+  if (!browser.settings.port) browser.settings.port = registry.list().length || sync.active ? server.usual : server.port; if (server.port !== browser.settings.port) server.usual = browser.settings.port; else server.usual = server.port;
   if (browser.settings.remote) await setRemote(browser.settings.remote).catch(() => {});
+  setInterval(() => { if (server.port !== server.usual) server.reclaim().then((ok) => ok && push()).catch(() => {}); }, 15_000).unref();
 
   leases = new Leases({ tabs: () => browser.tabs.values(), tasks, activity, broker, registry, onRelease: () => browser.changed() });
   browser.on('created', (t) => leases.stamp(t)); leases.sweep();
@@ -237,7 +240,7 @@ function state() {
     activity: activity.current(), find, saveOffer: offers.view(),
     vault: { exists: vault.exists, unlocked: vault.unlocked, here: vault.unlocked && b.active ? vault.logins().filter((l) => driver.loginOrigins(b.active.id).includes(l.origin)).length : 0 },
     agents: registry.list().map(({ tokenHash, hint, ...a }) => ({ ...a, busy: activity.current().some((x) => x.agentId === a.id), hint, grant: vault.unlocked ? vault.grant(tokenHash) : null })),
-    pairing: registry.pendingCode, remote: { address: server.remote ?? null, error: remoteError, port: server.port },
+    pairing: registry.pendingCode, remote: { address: server.remote ?? null, error: remoteError ?? (server.port !== server.usual && (registry.list().length || sync.active) ? `Another app is using port ${server.usual}, so paired agents and Macs cannot reach Portico. It reconnects by itself when that app is closed.` : null), port: server.port },
     tasks: tasks.list().slice(-60).reverse(), version: app.getVersion(), update: updater.state(), sync: sync.view(), elsewhere: Object.entries(browser.settings.syncedExtensions ?? {}).filter(([i]) => !extensions.get(i)).map(([i, name]) => ({ id: i, name })), extensions: extensions.list(), toolbar: extensions.toolbar(), storeOffer: storeOffer(), changes: CHANGES[app.getVersion()] ?? [], first: browser.first, bookmarks: { count: bookmarks.items.length, here: !!b.active && bookmarks.has(b.active.url) },
   };
 }

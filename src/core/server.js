@@ -38,7 +38,8 @@ export class AgentServer extends EventEmitter {
   }
   async start() {
     this.identity = await loadIdentity(path.join(this.dir, 'server-identity.json'));
-    for (let i = 0; i < 20; i++) {
+    this.usual = this.port; // agents and other Macs were told this one
+    for (let i = 0, wait = 0; i < 20; i++) {
       try {
         await this.#listen('http', '127.0.0.1', this.port);
         await this.#listen('local', '127.0.0.1', this.port + 1);
@@ -46,10 +47,21 @@ export class AgentServer extends EventEmitter {
       } catch (e) {
         await this.#close('http'); await this.#close('local');
         if (e.code !== 'EADDRINUSE') throw e;
+        if (i === 0 && wait++ < 4) { i--; await new Promise((r) => setTimeout(r, 400)); continue; } // the copy that is just closing
         this.port += 2;
       }
     }
     throw new Error('No free port for the agent server.');
+  }
+  /** Running on a stand-in port? Go back to the usual one as soon as it is free, so that what is paired finds this browser again. */
+  async reclaim() {
+    if (this.port === this.usual || this.moving) return false; this.moving = true;
+    const free = (p) => new Promise((ok) => { const s = http.createServer().once('error', () => ok(false)); s.listen(p, '127.0.0.1', () => s.close(() => ok(true))); });
+    try {
+      if (!await free(this.usual) || !await free(this.usual + 1)) return false; const now = this.port, remote = this.remote; await this.stop(); this.remote = null;
+      try { this.port = this.usual; await this.#listen('http', '127.0.0.1', this.port); await this.#listen('local', '127.0.0.1', this.port + 1); } catch { await this.stop(); this.port = now; await this.#listen('http', '127.0.0.1', now); await this.#listen('local', '127.0.0.1', now + 1); }
+      if (remote) await this.setRemote(remote).catch(() => {}); this.emit('change'); return this.port === this.usual;
+    } finally { this.moving = false; }
   }
   async setRemote(address) {
     await this.#close('remote');
