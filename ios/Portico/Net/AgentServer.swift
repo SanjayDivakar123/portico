@@ -83,6 +83,7 @@ import UIKit
             return pairAllowed() ? .accept(maxBody: 4096, agentID: nil) : .refuse(.json(429, ["error": "slow_down"]))
         default:
             guard let auth = h["authorization"], auth.hasPrefix("Bearer "), let a = registry.authenticate(String(auth.dropFirst(7)), addr: h.remote) else { return .refuse(Self.unauthorized) }
+            if h.path == "/connector", h.method == "GET" { return .accept(maxBody: 0, agentID: a.id) } // lets a connector update itself
             if h.path != "/mcp" { return .refuse(.json(404, ["error": "not_found"])) }
             if h.method != "POST" { return .refuse(.json(405, ["error": "method_not_allowed"], ["Allow": "POST"])) }
             return .accept(maxBody: 1 << 20, agentID: a.id)
@@ -95,7 +96,7 @@ import UIKit
             catch { let e = error as? AgentError; return .json(403, ["error": e?.code ?? "bad_code", "message": e?.message ?? ""]) }
         }
         if h.path == "/connector" {
-            guard (try? registry.checkCode(h["x-pair-code"] ?? "")) != nil else { return .json(403, ["error": "bad_code"]) }
+            guard registry.get(agentID) != nil || (try? registry.checkCode(h["x-pair-code"] ?? "")) != nil else { return .json(403, ["error": "bad_code"]) }
             guard let u = Bundle.main.url(forResource: "portico-agent", withExtension: "mjs"), let d = try? Data(contentsOf: u) else { return .json(500, ["error": "internal"]) }
             return HTTPReply(status: 200, body: d, type: "text/javascript")
         }
@@ -115,7 +116,9 @@ import UIKit
         case "tools/list": return ok(["tools": tools.listing])
         case "tools/call":
             guard let name = params["name"] as? String, tools.has(name) else { return bad(-32602, "Unknown tool.") }
-            return ok(await tools.call(name, params["arguments"] as? [String: Any] ?? [:], agent: agent, gone: gone))
+            let told = { (k: String, re: String) in h[k].flatMap { $0.range(of: "^\(re)$", options: .regularExpression) != nil ? $0 : nil } }
+            let via = Via(taskID: h["x-portico-task"] == nil ? nil : told("x-portico-task", "task_[0-9a-f]{4,40}") ?? "none", listener: told("x-portico-listener", "[A-Za-z0-9_-]{8,60}"), version: told("x-portico-connector", "[0-9]{1,4}").flatMap(Int.init) ?? 1)
+            return ok(await tools.call(name, params["arguments"] as? [String: Any] ?? [:], agent: agent, via: via, gone: gone))
         default: return bad(-32601, "Method not found.")
         }
     }

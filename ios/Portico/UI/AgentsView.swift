@@ -25,7 +25,7 @@ struct AgentsView: View {
                 ForEach(app.registry.agents) { a in
                     NavigationLink { AgentDetail(id: a.id) } label: {
                         VStack(alignment: .leading, spacing: 3) { Text(a.name).font(.body.weight(.medium)); Group { if a.paused { Text("Stopped").foregroundStyle(Palette.warn) } else { Text("Last seen \(a.lastSeen, format: .relative(presentation: .named))").foregroundStyle(pal.mute) } }.font(.footnote) }.padding(.vertical, 3)
-                    }
+                    }.accessibilityIdentifier("agent-\(a.name)")
                 }
                 Button("Pair an Agent", systemImage: "plus") { pairing = true }.disabled(!s.ready).accessibilityIdentifier("pair")
             } header: { Text("Agents") } footer: { if !s.ready { Text("Turn on the connection to pair an agent.") } }.listRowBackground(pal.card)
@@ -90,6 +90,9 @@ struct AgentDetail: View {
                 } header: { Text("Tabs") } footer: { Text(a.tabs == .own ? "Tabs it opens, and a tab you share in a task. They become yours again when the task ends, or after 5 minutes without use." : "Every open tab except private ones, with whatever you are signed in to there.") }.listRowBackground(pal.card)
                 level(a, .login, "Passwords", ["It cannot use saved passwords.", "You approve each one. Portico fills it only on the site it was saved for.", "It can fill any saved password on the site it was saved for, without asking."])
                 level(a, .card, "Cards", ["It cannot use saved cards.", "You approve each one.", "It can fill saved cards without asking on sites where you used them before. A new site always asks."])
+                Section { Stepper("Tasks at once: \(a.limit)", value: .init(get: { a.limit }, set: { v in app.registry.update(id) { $0.parallel = v } }), in: 1...10) } footer: {
+                    Text(a.connector == 1 ? "This agent's connector is an older one that works on one task at a time. Pair it again to get the current one." : "Each task gets its own tabs and its own Stop. More tasks wait their turn.")
+                }.listRowBackground(pal.card)
                 if !app.vault.exists { Section { Button("Set Up the Vault") { Task { await app.attempt { try await app.vault.create() } } } } footer: { Text("Passwords and cards need a vault first.") }.listRowBackground(pal.card) }
                 Section {
                     if a.paused { Button("Resume") { app.activity.resume(id) } } else { Button("Stop") { app.activity.stop(id) } }

@@ -15,13 +15,13 @@ struct FillTarget {
         enum Kind { case unlock, fill }
         enum State { case open, approved, denied, used }
         let id = newID("ask_")
-        let key: String, type: Kind, agentID: String, agentName: String, kind: ItemKind
+        let key: String, type: Kind, agentID: String, agentName: String, taskID: String?, taskText: String?, kind: ItemKind
         let item: String, detail: String, site: String, newSite: Bool, canRemember: Bool, created = Date()
         fileprivate(set) var state = State.open
         fileprivate var remember = false
         fileprivate var closes = Date()
         init(key: String, type: Kind, agent: Agent, kind: ItemKind, item: String = "", detail: String = "", site: String = "", newSite: Bool = false, canRemember: Bool = false) {
-            self.key = key; self.type = type; agentID = agent.id; agentName = agent.name; self.kind = kind; self.item = item; self.detail = detail; self.site = site; self.newSite = newSite; self.canRemember = canRemember
+            self.key = key; self.type = type; agentID = agent.id; agentName = agent.name; taskID = agent.taskID; taskText = agent.taskText; self.kind = kind; self.item = item; self.detail = detail; self.site = site; self.newSite = newSite; self.canRemember = canRemember
         }
     }
     struct Timing { var wait = 45.0, promptTTL = 180.0, approvalTTL = 120.0, denyCooldown = 20.0 }
@@ -39,6 +39,8 @@ struct FillTarget {
     }
 
     func dropAgent(_ id: String?) { for p in all.values where id == nil || p.agentID == id { close(p, .denied) } }
+    func dropTask(_ id: String) { for p in all.values where p.taskID == id { close(p, .denied) } }
+    private func who(_ a: Agent) -> String { a.taskID.map { "\(a.id)#\($0)" } ?? a.id }
     private func close(_ p: Prompt, _ s: Prompt.State) { p.state = s; if all[p.key] === p { all[p.key] = nil }; onSettled.forEach { $0() } }
     /// Called from the app's own views only.
     func decide(_ id: String, _ yes: Bool, remember: Bool = false) {
@@ -50,7 +52,7 @@ struct FillTarget {
         if let d = denied[make.key], Date().timeIntervalSince(d) < timing.denyCooldown { throw AgentError("denied", "The user said no to this. Do not ask again unless they tell you to.") }
         for p in all.values where Date() > (p.state == .open ? p.created.addingTimeInterval(timing.promptTTL) : p.closes) { close(p, .denied) }
         if all[make.key] == nil {
-            if all.values.contains(where: { $0.agentID == make.agentID && $0.state == .open }) { throw AgentError("busy", "Another request from you is already waiting for the user.") }
+            if all.values.contains(where: { $0.agentID == make.agentID && $0.taskID == make.taskID && $0.state == .open }) { throw AgentError("busy", "Another request from you is already waiting for the user.") }
             all[make.key] = make
         }
         let p = all[make.key]!, end = Date().addingTimeInterval(timing.wait)
@@ -75,7 +77,7 @@ struct FillTarget {
         guard vault.exists else { throw off(a, kind, action) }
         if !vault.unlocked {
             if (kind == .login ? live.hint.passwords : live.hint.cards) == .off { throw off(a, kind, action) }
-            _ = try await ask(Prompt(key: "\(a.id)|unlock", type: .unlock, agent: a, kind: kind))
+            _ = try await ask(Prompt(key: "\(who(a))|unlock", type: .unlock, agent: a, kind: kind))
             guard vault.unlocked else { throw AgentError("locked", "The vault is locked.") }
         }
         let l = level(a, kind)
@@ -109,7 +111,7 @@ struct FillTarget {
         if level == .ask || newSite {
             let remember: Bool
             do {
-                remember = try await ask(Prompt(key: "\(a.id)|fill|\(id)|\(target.tabID)|\(origin)", type: .fill, agent: a, kind: kind, item: item.title, detail: item.detail, site: origin, newSite: newSite, canRemember: newSite && level == .allow))
+                remember = try await ask(Prompt(key: "\(who(a))|fill|\(id)|\(target.tabID)|\(origin)", type: .fill, agent: a, kind: kind, item: item.title, detail: item.detail, site: origin, newSite: newSite, canRemember: newSite && level == .allow))
             } catch let e as AgentError { if e.code == "denied" { log("denied by you") }; throw e }
             // Everything may have changed while the question was open.
             guard vault.unlocked else { throw AgentError("locked", "The vault was locked.") }

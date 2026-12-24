@@ -32,6 +32,7 @@ enum Sheet: String, Identifiable { case tabs, tasks, agents, vault, history, dow
             if vault.unlocked { vault.dropGrants(keep: Set(self.registry.agents.map(\.tokenHash))) }
         }
         vault.onUnlock.append { [weak self] in guard let self else { return }; vault.dropGrants(keep: Set(registry.agents.map(\.tokenHash))) }
+        tasks.onChange.append { [tasks, activity] in activity.prune { tasks.get($0)?.status == .running } }
         leases.sweep()
         tick = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in Task { @MainActor in self?.pulse() } }
     }
@@ -56,6 +57,7 @@ enum Sheet: String, Identifiable { case tabs, tasks, agents, vault, history, dow
     }
 
     // MARK: agents
+    func stopTask(_ id: String) { tasks.stop { $0.id == id }; activity.stopTask(id); broker.dropTask(id) }
     var working: [Activity.Now] { activity.current }
     func send(_ text: String, to a: Agent, tab: Tab?) throws {
         if registry.get(a.id)?.paused == true { activity.resume(a.id) }

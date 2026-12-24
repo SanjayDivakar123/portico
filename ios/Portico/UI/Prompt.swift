@@ -24,6 +24,7 @@ struct PromptCard: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 10) { AgentTag(name: p.agentName); Text("is asking").foregroundStyle(pal.mute) }.accessibilityElement(children: .combine)
+                if let t = p.taskText { Text("For the task: \(t)").font(.subheadline).foregroundStyle(pal.mute).lineLimit(2) }
                 Text(title).font(.title2.weight(.bold)).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
                 if p.type == .fill {
                     VStack(alignment: .leading, spacing: 10) {

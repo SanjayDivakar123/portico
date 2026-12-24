@@ -13,7 +13,7 @@ struct Space: Codable, Identifiable, Equatable {
     /// When set, this space keeps its own cookies and logins.
     var dataID: UUID?
 }
-struct SavedTab: Codable { var id: String, space: String, url: String?, title: String, pinned: Bool, owner: String?, forTasks: [String], last: Date, hasState: Bool }
+struct SavedTab: Codable { var id: String, space: String, url: String?, title: String, pinned: Bool, owner: String?, forTasks: [String], task: String?, last: Date, hasState: Bool }
 struct Visit: Codable, Identifiable, Equatable { var url: String, title: String, t: Date; var id: String { url } }
 
 @MainActor @Observable final class Tab: Identifiable, Leasable {
@@ -33,6 +33,8 @@ struct Visit: Codable, Identifiable, Equatable { var url: String, title: String,
     var desktop = false
     @ObservationIgnored var last = Date()
     @ObservationIgnored var forTasks: [String] = []
+    /// The one task that may use this tab, when its agent works on several.
+    @ObservationIgnored var task: String?
     @ObservationIgnored var web: WKWebView?
     @ObservationIgnored var watching: [NSKeyValueObservation] = []
     /// Back and forward list, as WebKit saves it. Not written to disk once a card or password was filled in this tab.
@@ -45,7 +47,7 @@ struct Visit: Codable, Identifiable, Equatable { var url: String, title: String,
     @ObservationIgnored var notice: String?
     @ObservationIgnored var commits = 0
 
-    init(id: String = newID("tab_"), space: String, url: URL? = nil, isPrivate: Bool = false, owner: String? = nil) { self.id = id; self.space = space; self.url = url; self.isPrivate = isPrivate; self.owner = owner }
+    init(id: String = newID("tab_"), space: String, url: URL? = nil, isPrivate: Bool = false, owner: String? = nil, task: String? = nil) { self.id = id; self.space = space; self.url = url; self.isPrivate = isPrivate; self.owner = owner; self.task = task }
     var name: String { !title.isEmpty ? title : url.map { $0.host() ?? $0.absoluteString } ?? "New Tab" }
     var host: String { url?.host().map { $0.hasPrefix("www.") ? String($0.dropFirst(4)) : $0 } ?? "" }
 }

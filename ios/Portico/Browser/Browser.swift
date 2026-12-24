@@ -7,7 +7,7 @@ import WebKit
 @MainActor @Observable final class Browser {
     private struct Session: Codable { var spaces: [Space], current: String, active: [String: String], tabs: [SavedTab], search: SearchEngine }
     static let world = WKContentWorld.world(name: "portico")
-    private static let maxLive = 6
+    nonisolated private static let maxLive = 6
 
     private(set) var spaces: [Space]
     private(set) var spaceID: String
@@ -50,7 +50,7 @@ import WebKit
     }
     private func restore(_ s: SavedTab) -> Tab {
         let t = Tab(id: s.id, space: s.space, url: s.url.flatMap(URL.init(string:)), owner: s.owner)
-        t.title = s.title; t.pinned = s.pinned; t.forTasks = s.forTasks; t.last = s.last
+        t.title = s.title; t.pinned = s.pinned; t.forTasks = s.forTasks; t.task = s.task; t.last = s.last
         if s.hasState { t.state = try? Data(contentsOf: disk.url("tabs/\(s.id)")) }
         t.icon = t.url?.host().flatMap(cachedIcon)
         return t
@@ -89,8 +89,8 @@ import WebKit
     }
 
     // MARK: tabs
-    @discardableResult func create(_ url: URL?, space: String? = nil, isPrivate: Bool? = nil, owner: String? = nil, config: WKWebViewConfiguration? = nil, after: Tab? = nil) -> Tab {
-        let t = Tab(space: space ?? spaceID, url: url, isPrivate: isPrivate ?? privateMode, owner: owner)
+    @discardableResult func create(_ url: URL?, space: String? = nil, isPrivate: Bool? = nil, owner: String? = nil, task: String? = nil, config: WKWebViewConfiguration? = nil, after: Tab? = nil) -> Tab {
+        let t = Tab(space: space ?? spaceID, url: url, isPrivate: isPrivate ?? privateMode, owner: owner, task: task)
         if let after, let i = tabs.firstIndex(where: { $0.id == after.id }) { tabs.insert(t, at: i + 1) } else { tabs.append(t) }
         onCreate(t)
         if let config { attach(t, config) }
@@ -256,7 +256,7 @@ import WebKit
     }
 
     // MARK: saving
-    private func saved(_ t: Tab) -> SavedTab { SavedTab(id: t.id, space: t.space, url: t.url?.absoluteString, title: t.title, pinned: t.pinned, owner: t.owner, forTasks: t.forTasks, last: t.last, hasState: t.state != nil && !t.filled) }
+    private func saved(_ t: Tab) -> SavedTab { SavedTab(id: t.id, space: t.space, url: t.url?.absoluteString, title: t.title, pinned: t.pinned, owner: t.owner, forTasks: t.forTasks, task: t.task, last: t.last, hasState: t.state != nil && !t.filled) }
     func save() {
         guard ready else { return }
         saver?.cancel()
@@ -281,6 +281,7 @@ final class Stage: UIView {
         for v in subviews where !keep.contains(where: { $0 === v }) { v.removeFromSuperview() }
         for w in behind { if w.superview !== self { insertSubview(w, at: 0) }; w.isUserInteractionEnabled = false; w.accessibilityElementsHidden = true; w.isHidden = false }
         if let front { front.isUserInteractionEnabled = true; front.accessibilityElementsHidden = false; if front.superview !== self { addSubview(front) } else { bringSubviewToFront(front) } }
+        accessibilityElements = front.map { [$0] } ?? [] // pages behind it are not read out
         setNeedsLayout()
     }
     override func layoutSubviews() { super.layoutSubviews(); for v in subviews { v.frame = bounds } }

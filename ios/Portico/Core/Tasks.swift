@@ -7,6 +7,8 @@ struct AgentTask: Codable, Identifiable, Equatable {
     struct Step: Codable, Equatable { var t: Date, text: String }
     var id: String, agentID: String, agentName: String, text: String, tab: Attached?
     var status = Status.queued, progress: [Step] = [], result: String?, created = Date(), started: Date?, ended: Date?
+    /// The connector run that took this task, when it can work on several separately.
+    var listener: String?
 }
 
 /// Tasks the person gives to one agent. An agent can only see its own.
@@ -39,14 +41,15 @@ struct AgentTask: Codable, Identifiable, Equatable {
     }
     func mine(_ agentID: String, _ id: String) throws -> AgentTask { list[try index(agentID, id)] }
 
-    /// Hands out the oldest waiting task. An agent may hold several at once: each call returns another one.
-    func next(_ agentID: String, wait: TimeInterval) async throws -> AgentTask? {
+    /// Hands out the oldest waiting task. A connector that keeps tasks apart gives its `listener` id and gets up to `limit` at once.
+    /// Older connectors ask again only when they are free.
+    func next(_ agentID: String, wait: TimeInterval, listener: String? = nil, limit: () -> Int = { .max }) async throws -> AgentTask? {
         let end = Date().addingTimeInterval(wait)
         asked[agentID] = Date()
         while true {
             try Task.checkCancellation()
-            if let i = list.firstIndex(where: { $0.agentID == agentID && $0.status == .queued }) {
-                list[i].status = .running; list[i].started = Date(); seen[list[i].id] = Date()
+            if let i = list.firstIndex(where: { $0.agentID == agentID && $0.status == .queued }), listener == nil || running(agentID).count < limit() {
+                list[i].status = .running; list[i].listener = listener; list[i].started = Date(); seen[list[i].id] = Date()
                 let t = list[i]; changed(); return t
             }
             if Date() >= end { return nil }
@@ -78,7 +81,7 @@ struct AgentTask: Codable, Identifiable, Equatable {
         var n = 0
         for i in list.indices where list[i].status == .running {
             let t = list[i], a = t.agentID
-            guard let q = asked[a], q > back, now.timeIntervalSince(seen[t.id] ?? back) > quiet, now.timeIntervalSince(lastCall(a) ?? .distantPast) > quiet else { continue }
+            guard let q = asked[a], q > back, now.timeIntervalSince(seen[t.id] ?? back) > quiet, t.listener != nil || now.timeIntervalSince(lastCall(a) ?? .distantPast) > quiet else { continue }
             list[i].status = .failed; list[i].ended = now; n += 1
             list[i].result = "The agent stopped reporting on this task. It may have finished while Portico was closed. Check the pages it opened, or send the task again."
         }
@@ -86,6 +89,7 @@ struct AgentTask: Codable, Identifiable, Equatable {
     }
     func remove(_ id: String) { list.removeAll { $0.id == id && !$0.status.open }; changed() }
     func clearFinished() { list.removeAll { !$0.status.open }; changed() }
-    func opensTab(_ agentID: String, _ tabID: String) -> Bool { list.contains { $0.agentID == agentID && $0.tab?.id == tabID && $0.status == .running } }
+    /// Was this tab shared in a running task? With a task id only that task counts.
+    func opensTab(_ agentID: String, _ tabID: String, task: String? = nil) -> Bool { list.contains { $0.agentID == agentID && $0.tab?.id == tabID && $0.status == .running && (task == nil ? $0.listener == nil : $0.id == task) } }
     func running(_ agentID: String) -> [AgentTask] { list.filter { $0.agentID == agentID && $0.status == .running } }
 }

@@ -87,7 +87,7 @@ struct LoginOffer: Identifiable, Equatable { let id = UUID(); let origin: String
     // MARK: windows, dialogs, devices
     func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard let from = b.tab(for: w), let u = a.request.url, WebOrigin.of(u) != nil || u.absoluteString == "about:blank" || u.absoluteString.isEmpty || u.scheme == "blob" else { return nil }
-        let t = b.create(u, space: from.space, isPrivate: from.isPrivate, owner: from.owner, config: c, after: from)
+        let t = b.create(u, space: from.space, isPrivate: from.isPrivate, owner: from.owner, task: from.task, config: c, after: from)
         from.opened = t.id
         if from.owner != nil { b.keepLive(t) }
         if from === b.current { b.activate(t) }

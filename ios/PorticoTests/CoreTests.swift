@@ -190,7 +190,7 @@ import XCTest
 }
 
 @MainActor final class TaskTests: XCTestCase {
-    final class T: Leasable { var owner: String?, forTasks: [String] = []; init(_ o: String?) { owner = o } }
+    final class T: Leasable { var owner: String?, forTasks: [String] = [], task: String?; init(_ o: String?) { owner = o } }
     func testAgentsSeeOnlyTheirTasks() async throws {
         let w = World(), (a, _) = try w.agent("A"), (b, _) = try w.agent("B"); let t = try w.tasks.create(agent: a, text: "x")
         let n = await w.call(b, "wait_for_task", ["seconds": 0]); XCTAssertTrue(n.text.contains("none")); let r = await w.call(b, "finish_task", ["task_id": t.id, "result": "hijack"]); XCTAssertTrue(r.text.hasPrefix("not_found"))
@@ -216,5 +216,28 @@ import XCTest
         let w = World(), (a, _) = try w.agent(); let back = Date(); let t = try w.tasks.create(agent: a, text: "x"); _ = try await w.tasks.next(a.id, wait: 0)
         w.tasks.endLost(since: back, quiet: 0.2) { _ in nil }; XCTAssertEqual(w.tasks.get(t.id)?.status, .running)
         try await Task.sleep(for: .milliseconds(300)); _ = try await w.tasks.next(a.id, wait: 0); w.tasks.endLost(since: back, quiet: 0.2) { _ in nil }; XCTAssertEqual(w.tasks.get(t.id)?.status, .failed)
+    }
+    private func via(_ t: String) -> Via { Via(taskID: t, version: 2) }
+    private func call(_ w: World, _ a: Agent, _ n: String, _ p: [String: Any] = [:], _ v: Via) async -> String { let r = await w.tools.call(n, p, agent: a, via: v); return ((r["content"] as! [[String: Any]])[0]["text"] as? String) ?? "" }
+    func testLimitThenQueueDrains() async throws {
+        let w = World(), (a, _) = try w.agent(); w.registry.update(a.id) { $0.parallel = 2 }; for i in 0..<3 { try w.tasks.create(agent: a, text: "t\(i)") }
+        let l = Via(taskID: nil, listener: "listener-1", version: 2); let one = await call(w, a, "wait_for_task", ["seconds": 0], l); XCTAssertTrue(one.contains("separate")); _ = await call(w, a, "wait_for_task", ["seconds": 0], l)
+        let full = await call(w, a, "wait_for_task", ["seconds": 0], l); XCTAssertTrue(full.contains("none")); w.tasks.stop { $0.text == "t0" }; let next = await call(w, a, "wait_for_task", ["seconds": 0], l); XCTAssertTrue(next.contains("t2")); XCTAssertEqual(w.tasks.running(a.id).map(\.text), ["t1", "t2"])
+    }
+    func testTasksOfOneAgentAreKeptApart() async throws {
+        let w = World(), (a, _) = try w.agent(), (b, _) = try w.agent("B"); w.registry.update(a.id) { $0.tabs = .all }
+        let x = try w.tasks.create(agent: a, text: "x"), y = try w.tasks.create(agent: a, text: "y"), z = try w.tasks.create(agent: b, text: "z"); for _ in 0..<2 { _ = try await w.tasks.next(a.id, wait: 0, listener: "listener-1", limit: { 3 }) }; _ = try await w.tasks.next(b.id, wait: 0)
+        w.pages.list = [TabInfo(id: "tx", title: "", url: "https://a.com", space: "", onScreen: false, pinned: false, owner: a.id, isPrivate: false, task: x.id), TabInfo(id: "free", title: "", url: "https://a.com", space: "", onScreen: false, pinned: false, owner: nil, isPrivate: false)]
+        let own = await call(w, a, "read_page", ["tab_id": "tx"], via(x.id)); XCTAssertTrue(own.hasPrefix("Title")); let other = await call(w, a, "read_page", ["tab_id": "tx"], via(y.id)); XCTAssertTrue(other.hasPrefix("no_tab")); let none = await call(w, a, "close_tab", ["tab_id": "tx"], Via()); XCTAssertTrue(none.hasPrefix("no_tab"))
+        let first = await call(w, a, "click", ["tab_id": "free", "ref": "e1"], via(x.id)); XCTAssertEqual(first, "ok"); let second = await call(w, a, "click", ["tab_id": "free", "ref": "e1"], via(y.id)); XCTAssertTrue(second.hasPrefix("tab_busy"))
+        for bad in [z.id, "none"] { let r = await call(w, a, "list_tabs", [:], via(bad)); XCTAssertTrue(r.hasPrefix("stopped"), "a task of another agent gives nothing") }; let fin = await call(w, a, "finish_task", ["task_id": y.id, "result": "r"], via(x.id)); XCTAssertTrue(fin.hasPrefix("not_found"))
+        w.tasks.stop { $0.id == x.id }; let late = await call(w, a, "click", ["tab_id": "free", "ref": "e1"], via(x.id)); XCTAssertTrue(late.hasPrefix("stopped")); let now = await call(w, a, "click", ["tab_id": "free", "ref": "e1"], via(y.id)); XCTAssertEqual(now, "ok")
+    }
+    func testStoppingOneTaskLeavesTheOtherRunning() async throws {
+        let w = World(), (a, _) = try w.agent(); let x = try w.tasks.create(agent: a, text: "x"), y = try w.tasks.create(agent: a, text: "y"); for _ in 0..<2 { _ = try await w.tasks.next(a.id, wait: 0, listener: "listener-1", limit: { 3 }) }
+        let tx = T(a.id), ty = T(a.id); tx.task = x.id; ty.task = y.id; let l = Leases(tabs: { [tx, ty] }, tasks: w.tasks, activity: w.activity, broker: w.broker, registry: w.registry); l.stamp(tx); l.stamp(ty)
+        w.pages.slow = true; w.pages.list = [TabInfo(id: "tx", title: "", url: "https://a.com", space: "", onScreen: false, pinned: false, owner: a.id, isPrivate: false, task: x.id)]
+        async let r = call(w, a, "read_page", ["tab_id": "tx"], via(x.id)); try await Task.sleep(for: .milliseconds(100)); w.tasks.stop { $0.id == x.id }; w.activity.stopTask(x.id); let s = await r
+        XCTAssertTrue(s.hasPrefix("stopped")); XCTAssertNil(tx.owner); XCTAssertEqual(ty.owner, a.id); XCTAssertEqual(w.tasks.get(y.id)?.status, .running); XCTAssertEqual(w.registry.get(a.id)?.paused, false)
     }
 }

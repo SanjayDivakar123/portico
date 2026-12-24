@@ -30,7 +30,7 @@ struct RootView: View {
         .overlay { if app.sheet == nil { PromptHost() } }
         .foregroundStyle(pal.ink).tint(pal.accent).environment(\.pal, pal)
         .animation(still ? nil : .snappy(duration: 0.22), value: app.editing).animation(still ? nil : .snappy(duration: 0.22), value: sidebar).animation(still ? nil : .snappy(duration: 0.22), value: b.barsHidden)
-        .sheet(item: $app.sheet) { s in SheetContent(sheet: s).environment(app).environment(b).environment(\.pal, pal).foregroundStyle(pal.ink).tint(pal.accent).overlay { PromptHost() }.environment(\.pal, pal) }
+        .sheet(item: $app.sheet) { s in SheetContent(sheet: s).environment(app).environment(b).environment(\.pal, pal).tint(pal.accent).overlay { PromptHost() }.environment(\.pal, pal) }
         .modifier(Dialogs())
     }
     private var page: some View {
@@ -43,7 +43,8 @@ struct RootView: View {
         .padding(width == .regular ? 8 : 0).padding(.bottom, width == .regular ? -4 : 0)
     }
     @ViewBuilder private var notices: some View {
-        ForEach(app.working) { AgentBar(now: $0) }
+        // Up to two bars. More would cover the page, so they become one.
+        if app.working.count > 2 { ManyBar(all: app.working) } else { ForEach(app.working) { AgentBar(now: $0) } }
         if let o = app.offer { OfferBar(offer: o) }
     }
 }
@@ -51,9 +52,10 @@ struct RootView: View {
 struct SheetContent: View {
     let sheet: Sheet
     @Environment(Browser.self) private var b
+    @Environment(\.pal) private var pal
     var body: some View {
         switch sheet {
-        case .tabs: TabsPanel(sidebar: false).presentationDragIndicator(.visible)
+        case .tabs: TabsPanel(sidebar: false).foregroundStyle(pal.ink).presentationDragIndicator(.visible)
         case .tasks: TasksView()
         case .agents: NavigationStack { AgentsView().modifier(DoneButton()) }
         case .vault: NavigationStack { VaultView().modifier(DoneButton()) }
@@ -82,13 +84,30 @@ struct AgentBar: View {
                 Text([now.label, t?.name].compactMap { $0 }.joined(separator: " · ")).font(.footnote).lineLimit(1).opacity(0.9)
             }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
             if let t, t !== b.current { Button("Watch") { b.activate(t) }.buttonStyle(Chip(fill: .white.opacity(0.2), ink: .white)) }
-            Button("Stop") { app.activity.stop(now.agentID) }.buttonStyle(Chip(fill: .white, ink: Color(oklch(0.5, 0.2, 25)))).accessibilityLabel("Stop \(now.name)")
+            Button("Stop") { if let t = now.taskID { app.stopTask(t) } else { app.activity.stop(now.agentID) } }.buttonStyle(Chip(fill: .white, ink: Color(oklch(0.5, 0.2, 25)))).accessibilityLabel("Stop \(now.name)")
         }
         .foregroundStyle(.white).padding(.leading, 14).padding(.trailing, 7).padding(.vertical, 6)
         .background(pal.agent, in: .rect(cornerRadius: 16, style: .continuous)).padding(.horizontal, 10).padding(.top, 8)
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
     struct Chip: ButtonStyle { let fill: Color, ink: Color; func makeBody(configuration c: Configuration) -> some View { c.label.font(.subheadline.weight(.semibold)).padding(.horizontal, 14).frame(minHeight: 44).foregroundStyle(ink).background(fill, in: .rect(cornerRadius: 11, style: .continuous)).opacity(c.isPressed ? 0.7 : 1) } }
+}
+struct ManyBar: View {
+    let all: [Activity.Now]
+    @Environment(AppModel.self) private var app; @Environment(\.pal) private var pal
+    var body: some View {
+        HStack(spacing: 10) {
+            Circle().fill(.white).frame(width: 8, height: 8).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(Set(all.map(\.name)).sorted().formatted()).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text("Working in \(all.count) places").font(.footnote).lineLimit(1).opacity(0.9)
+            }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
+            Button("Show") { app.sheet = .tasks }.buttonStyle(AgentBar.Chip(fill: .white.opacity(0.2), ink: .white))
+            Button("Stop All") { app.activity.stop(nil) }.buttonStyle(AgentBar.Chip(fill: .white, ink: Color(oklch(0.5, 0.2, 25))))
+        }
+        .foregroundStyle(.white).padding(.leading, 14).padding(.trailing, 7).padding(.vertical, 6)
+        .background(pal.agent, in: .rect(cornerRadius: 16, style: .continuous)).padding(.horizontal, 10).padding(.top, 8).dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
 }
 struct OfferBar: View {
     let offer: LoginOffer

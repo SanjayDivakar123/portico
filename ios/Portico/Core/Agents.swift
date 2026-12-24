@@ -15,6 +15,12 @@ struct Agent: Codable, Identifiable, Equatable {
     var tabs = TabScope.own, paused = false
     /// Only avoids unlock prompts for agents without access. It never grants anything; see Vault.grants.
     var hint = Hint()
+    /// How many tasks it may work on at once (nil means 3), and which connector version it last used.
+    var parallel: Int?, connector: Int?
+    var limit: Int { min(10, max(1, parallel ?? 3)) }
+    /// Set only on the copy passed along with one call: the task it belongs to. Never saved.
+    var taskID: String?, taskText: String?
+    private enum CodingKeys: String, CodingKey { case id, name, tokenHash, created, lastSeen, lastAddr, tabs, paused, hint, parallel, connector }
 }
 
 /// Paired agents and one-time pairing codes. Only a hash of each token is stored.

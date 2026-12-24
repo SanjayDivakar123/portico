@@ -69,6 +69,6 @@ struct Share: UIViewControllerRepresentable {
 /// One look for every settings-like list.
 struct Panel: ViewModifier {
     @Environment(\.pal) private var pal
-    func body(content: Content) -> some View { content.scrollContentBackground(.hidden).background(pal.frame.ignoresSafeArea()).foregroundStyle(pal.ink).tint(pal.accent) }
+    func body(content: Content) -> some View { content.scrollContentBackground(.hidden).background(pal.frame.ignoresSafeArea()).tint(pal.accent) }
 }
 extension View { func panel() -> some View { modifier(Panel()) } }

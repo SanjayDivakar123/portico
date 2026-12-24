@@ -8,7 +8,7 @@ import WebKit
     init(_ b: Browser, _ r: Redactor) { self.b = b; redactor = r }
 
     private func info(_ t: Tab) -> TabInfo {
-        TabInfo(id: t.id, title: t.name, url: t.url?.absoluteString ?? "", space: t.isPrivate ? "" : b.spaces.first { $0.id == t.space }?.name ?? "", onScreen: t === b.current, pinned: t.pinned, owner: t.owner, isPrivate: t.isPrivate)
+        TabInfo(id: t.id, title: t.name, url: t.url?.absoluteString ?? "", space: t.isPrivate ? "" : b.spaces.first { $0.id == t.space }?.name ?? "", onScreen: t === b.current, pinned: t.pinned, owner: t.owner, isPrivate: t.isPrivate, task: t.task)
     }
     func tabs() -> [TabInfo] { b.tabs.map(info) }
     private func live(_ id: String) throws -> Tab {
@@ -55,7 +55,7 @@ import WebKit
 
     func open(_ url: URL, for agent: Agent, onTab: (String) -> Void) async throws -> TabInfo {
         // Never next to private tabs: the agent's tab goes into the person's current space.
-        let t = b.create(url, isPrivate: false, owner: agent.id)
+        let t = b.create(url, isPrivate: false, owner: agent.id, task: agent.taskID)
         onTab(t.id); b.keepLive(t)
         try await settle(t); return info(t)
     }

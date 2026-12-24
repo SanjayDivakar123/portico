@@ -35,7 +35,7 @@ struct TasksView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) { if let a = agent { composer(a) } }
         }
     }
-    private func stop(_ t: AgentTask) { app.tasks.stop { $0.id == t.id } }
+    private func stop(_ t: AgentTask) { app.stopTask(t.id) }
     private func composer(_ a: Agent) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if !app.server.ready { ConnectionNote() }
@@ -87,7 +87,7 @@ struct TaskDetail: View {
                 Section {
                     HStack { StatusText(s: t.status); Spacer(); if t.status.open, let a = app.registry.get(t.agentID) { Text("Last heard \(a.lastSeen, style: .relative) ago").font(.footnote).foregroundStyle(pal.mute) } }
                     ForEach(Array(t.progress.enumerated()), id: \.offset) { _, s in HStack(alignment: .firstTextBaseline) { Text(s.text); Spacer(); Text(s.t, style: .time).font(.footnote).foregroundStyle(pal.mute) } }
-                    if t.status.open { Button("Stop This Task", role: .destructive) { app.tasks.stop { $0.id == id } } }
+                    if t.status.open { Button("Stop This Task", role: .destructive) { app.stopTask(id) } }
                 } header: { Text("Progress") } footer: { if t.status.open { Text("Keep Portico open on the screen until this is done. iOS pauses it when you switch apps or lock the \(UIDevice.current.model).") } }
                 if let r = t.result { Section("Result") { Text(r).textSelection(.enabled); Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = r } } }
             }

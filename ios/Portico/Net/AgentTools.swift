@@ -1,6 +1,8 @@
 import Foundation
 
-struct TabInfo { let id: String, title: String, url: String, space: String, onScreen: Bool, pinned: Bool, owner: String?, isPrivate: Bool }
+struct TabInfo { let id: String, title: String, url: String, space: String, onScreen: Bool, pinned: Bool, owner: String?, isPrivate: Bool; var task: String? = nil }
+/// What the connector says about a call: which of its tasks it belongs to, and which connector run sent it. Checked before use.
+struct Via { var taskID: String?, listener: String?, version = 1 }
 
 /// What the tools need from the browser. The real one drives WebKit; tests use a stand-in.
 @MainActor protocol PageDriving: AnyObject {
@@ -57,12 +59,18 @@ struct TabInfo { let id: String, title: String, url: String, space: String, onSc
                      "inputSchema": ["type": "object", "properties": $0.props, "required": $0.required, "additionalProperties": false] as [String: Any]] }
     }
 
-    func call(_ name: String, _ raw: [String: Any], agent: Agent, gone: ClientGone? = nil) async -> [String: Any] {
+    func call(_ name: String, _ raw: [String: Any], agent owner: Agent, via: Via = Via(), gone: ClientGone? = nil) async -> [String: Any] {
+        var agent = owner
+        let mine = via.taskID.flatMap { id in tasks.list.first { $0.id == id && $0.agentID == owner.id } }
+        agent.taskID = via.taskID; agent.taskText = mine.map { String($0.text.split(separator: "\n")[0].prefix(120)) }
         guard let tool = tools.first(where: { $0.name == name }) else { return Self.error("unknown_tool: No such tool.") }
         do {
             let args = try Self.check(tool, raw)
             let op = try activity.begin(agent, tool.label, tab: args.opt("tab_id"), visible: tool.visible, work: tool.work)
             defer { activity.end(op) }
+            if via.taskID != nil, mine?.status != .running { throw AgentError("stopped", "This task has ended. Do nothing more in the browser for it.") }
+            if Self.touching.contains(name) { let (_, t) = try need(agent, args.s("tab_id")); try claim(agent, t.id) }
+            op.via = via
             gone?.whenGone { op.abort() }
             // The answer comes back the moment the person presses Stop, even if the page is still busy.
             let out: Out = try await withCheckedThrowingContinuation { c in
@@ -105,7 +113,23 @@ struct TabInfo { let id: String, title: String, url: String, space: String, onSc
 
     // MARK: access
     private func canSee(_ a: Agent, _ t: TabInfo) -> Bool {
-        !t.isPrivate && (registry.get(a.id)?.tabs == .all || t.owner == a.id || tasks.opensTab(a.id, t.id)) // private tabs are never visible to agents
+        // Private tabs are never visible to agents. A tab one task opened is closed to every other task, even with All Tabs.
+        if t.isPrivate || (t.task != nil && t.task != a.taskID) { return false }
+        return registry.get(a.id)?.tabs == .all || (t.owner == a.id && t.task == a.taskID) || tasks.opensTab(a.id, t.id, task: a.taskID)
+    }
+    private static let touching: Set = ["close_tab", "navigate", "click", "type_text", "select_option", "press_key", "scroll", "fill_saved_item"]
+    private var held: [String: (who: String, task: String?, t: Date)] = [:]
+    /// Two tasks must not type into the same page. The first to touch a tab has it until it ends or goes quiet.
+    private func claim(_ a: Agent, _ tab: String) throws {
+        let me = "\(a.id)#\(a.taskID ?? "")"
+        if let h = held[tab], h.who != me, Date().timeIntervalSince(h.t) < (h.task == nil ? 8 : 60), h.task == nil || tasks.get(h.task)?.status == .running {
+            throw AgentError("tab_busy", "Another task is using this tab right now. Open your own with open_tab, or wait a minute and try again.")
+        }
+        held[tab] = (me, a.taskID, Date())
+    }
+    private func own(_ a: Agent, _ id: String) throws -> String {
+        if let k = a.taskID, k != id { throw AgentError("not_found", "You have no task with that id.") }
+        return id
     }
     @discardableResult private func need(_ a: Agent, _ id: String) throws -> (PageDriving, TabInfo) {
         // Same answer for "does not exist" and "not yours".
@@ -212,16 +236,21 @@ struct TabInfo { let id: String, title: String, url: String, space: String, onSc
             if let b = t.tab { o["attached_tab"] = ["tab_id": b.id, "title": b.title, "url": b.url] }
             return o
         }
-        add("wait_for_task", "Wait for a task", "Wait for the next task the user gives you in the browser. Returns none after the wait; call again to keep listening.", ["seconds": num(0, 50)], visible: false, work: false) { [unowned self] a, p, _ in
-            if let t = try await tasks.next(a.id, wait: p.n("seconds", 25)) { return .json(show(t)) }
+        add("wait_for_task", "Wait for a task", "Wait for the next task the user gives you in the browser. Returns none after the wait; call again to keep listening.", ["seconds": num(0, 50)], visible: false, work: false) { [unowned self] a, p, op in
+            if a.taskID != nil { throw AgentError("not_here", "You are already working on a task. Finish it with your final message.") }
+            let many = op.via.version >= 2 ? op.via.listener : nil, v = op.via.version
+            if registry.get(a.id)?.connector != v { registry.update(a.id) { $0.connector = v } }
+            if let t = try await tasks.next(a.id, wait: p.n("seconds", 25), listener: many, limit: { self.registry.get(a.id)?.limit ?? 1 }) {
+                var o = show(t); if many != nil { o["separate"] = true }; return .json(o)
+            }
             return .json(["none": true])
         }
-        add("get_task", "Check a task", "Check whether a task is still wanted.", ["task_id": task], required: ["task_id"], readOnly: true, visible: false, work: false) { [unowned self] a, p, _ in .json(show(try tasks.mine(a.id, p.s("task_id")))) }
+        add("get_task", "Check a task", "Check whether a task is still wanted.", ["task_id": task], required: ["task_id"], readOnly: true, visible: false, work: false) { [unowned self] a, p, _ in .json(show(try tasks.mine(a.id, try own(a, p.s("task_id"))))) }
         add("update_task", "Report progress", "Show the user one short line of progress.", ["task_id": task, "text": str("Progress", 500)], required: ["task_id", "text"], visible: false, work: false) { [unowned self] a, p, _ in
-            .json(["status": try tasks.progress(a.id, p.s("task_id"), redactor.clean(p.s("text"))).status.rawValue])
+            .json(["status": try tasks.progress(a.id, try own(a, p.s("task_id")), redactor.clean(p.s("text"))).status.rawValue])
         }
         add("finish_task", "Finish a task", "Give the user the result.", ["task_id": task, "result": str("Result", 50_000), "success": bool], required: ["task_id", "result"], visible: false, work: false) { [unowned self] a, p, _ in
-            .json(["status": try tasks.finish(a.id, p.s("task_id"), ok: p.b("success", true), result: redactor.clean(p.s("result"))).status.rawValue])
+            .json(["status": try tasks.finish(a.id, try own(a, p.s("task_id")), ok: p.b("success", true), result: redactor.clean(p.s("result"))).status.rawValue])
         }
     }
 }

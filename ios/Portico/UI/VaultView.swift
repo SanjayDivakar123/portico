@@ -42,11 +42,13 @@ struct VaultView: View {
         }.searchable(text: $q, prompt: "Search passwords")
     }
 }
+/// iOS offers to put a typed password in the Passwords app when its field goes away. Emptying the fields first avoids that:
+/// a login saved here should stay only here.
 private struct Reveal: View {
     let title: String, id: String; @Binding var text: String; var digits = false; @State private var show = false
     var body: some View {
         HStack {
-            Group { if show { TextField(title, text: $text) } else { SecureField(title, text: $text) } }.textContentType(.init(rawValue: "")).keyboardType(digits ? .numberPad : .default).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().accessibilityIdentifier(id)
+            Group { if show { TextField(title, text: $text) } else { SecureField(title, text: $text) } }.textContentType(.oneTimeCode) /* keeps iOS from offering to store it in another password app */.keyboardType(digits ? .numberPad : .default).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().accessibilityIdentifier(id)
             Button { show.toggle() } label: { Image(systemName: show ? "eye.slash" : "eye").frame(width: 44, height: 30) }.buttonStyle(.borderless).accessibilityLabel(show ? "Hide" : "Show")
         }
     }
@@ -69,11 +71,13 @@ struct LoginForm: View {
             if let old { Section { Button("Copy Password") { UIPasteboard.general.setItems([["public.utf8-plain-text": old.password]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(60)]) }; Button("Delete", role: .destructive) { try? app.vault.remove(.login, old.id); dismiss() } }.listRowBackground(pal.card) }
         }
         .panel().navigationTitle(old == nil ? "Add Password" : "Password").navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Save") { Task { await app.attempt { try app.vault.saveLogin(id: old?.id, title: title, site: site, username: user, password: pass); dismiss() } } } } }
-        .onAppear { if let old, pass.isEmpty { site = old.origin; user = old.username; pass = old.password; title = old.title } else if old == nil, site.isEmpty { site = WebOrigin.of(app.browser.current?.url).flatMap { WebOrigin.isSecure($0) ? $0 : nil } ?? "" } }
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Save") { Task { await app.attempt { try app.vault.saveLogin(id: old?.id, title: title, site: site, username: user, password: pass); await leave() } } } } }
+        .navigationBarBackButtonHidden().toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { Task { await leave() } } } }
+        .onAppear { if let old, site.isEmpty { site = old.origin; user = old.username; pass = old.password; title = old.title } else if old == nil, site.isEmpty { site = WebOrigin.of(app.browser.current?.url).flatMap { WebOrigin.isSecure($0) ? $0 : nil } ?? "" } }
         .onChange(of: app.vault.unlocked) { _, on in if !on { pass = ""; dismiss() } }
     }
 }
+extension LoginForm { private func leave() async { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil); pass = ""; user = ""; try? await Task.sleep(for: .milliseconds(150)); dismiss() } }
 struct CardForm: View {
     let old: Card?
     @Environment(AppModel.self) private var app; @Environment(\.pal) private var pal; @Environment(\.dismiss) private var dismiss
