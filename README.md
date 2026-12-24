@@ -66,6 +66,7 @@ Set per agent, under Agents:
 - With **Allow** or **Ask**, the browser fills the page. The agent is told which fields were filled, not the values.
 - A password only fills on the exact site it was saved for.
 - A card on a site it has not been used on always asks, even with Allow. You can tell it to remember the site.
+- In a payment frame, the question names the shop and the payment company. Portico never presses the pay button.
 - **Stop** (or ⌘.) cuts an agent off at once. It stays stopped until you resume it or send it a new task.
 - **Remove** cancels its access for good.
 - Vault Activity lists every use or attempt, without values.
@@ -77,7 +78,7 @@ Set per agent, under Agents:
 ## Known limits
 
 - No Chrome extensions, Netflix-style protected video, sync or ad blocking.
-- Card fields inside a payment provider's own frame (Stripe and similar) cannot be read or filled yet. Many shops use these.
+- Card forms inside a frame fill for Stripe, Adyen, Braintree, Square and Checkout.com. Frames of other payment companies do not. PayPal, Apple Pay and Google Pay are not card forms.
 - Google may refuse sign-in from browsers that are not Chrome, Safari or Firefox.
 - One window. Split view shows two tabs.
 

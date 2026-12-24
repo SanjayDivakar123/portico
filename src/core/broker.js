@@ -119,11 +119,14 @@ export class Broker extends EventEmitter {
     const log = (outcome) => this.audit.add({ agent: agent.name, agentId: agent.id, action: 'fill', kind, item: item.title ?? item.label, itemId, site: origin, outcome });
     if (!origin || !originIsSecure(origin)) { log('blocked: page is not secure'); throw new AgentError('insecure_page', 'Saved items are only filled into secure (https) pages.'); }
     if (kind === 'login' && item.origin !== origin) { log('blocked: wrong site'); throw new AgentError('wrong_site', `That login belongs to ${item.origin}. This page is ${origin}. It was not filled.`); }
-    const newSite = kind === 'card' && !item.origins.includes(origin);
+    // A card may go into the page itself or into a payment company's frame in it. The person is told which, and each pair is remembered on its own.
+    const via = kind === 'card' ? await target.via?.() ?? null : null; if (via && !via.names.length && !via.page) { log('no card form'); throw new AgentError('no_fields', via.other ? 'The card form is in a frame from a company Portico does not know, so it was not filled. Ask the user to type the card in.' : 'No card fields are visible on this page.'); }
+    const spots = [...(!via || via.page ? [origin] : []), ...(via?.names ?? []).map((n) => `${origin} via ${n}`)];
+    const newSite = kind === 'card' && !spots.every((x) => item.origins.includes(x));
     if (level === 'ask' || newSite) {
       let r;
       try {
-        r = await this.#ask(`${who(agent)}|fill|${itemId}|${target.tabId}|${origin}`, { type: 'fill', ...asker(agent), kind, item: item.title ?? item.label,
+        r = await this.#ask(`${who(agent)}|fill|${itemId}|${target.tabId}|${spots.join()}`, { type: 'fill', ...(via?.names.length ? { via: via.names } : {}), ...asker(agent), kind, item: item.title ?? item.label,
           detail: kind === 'login' ? item.username : `ending in ${item.number.slice(-4)}`, site: origin, newSite, canRemember: newSite && level === 'allow' }, signal);
       } catch (e) { if (e.code === 'denied') log('denied by user'); throw e; }
       // Everything may have changed while the prompt was open.
@@ -131,15 +134,15 @@ export class Broker extends EventEmitter {
       if (this.level(agent, kind, 'fill') === 'off') throw this.#off(agent, kind, 'fill');
       if (target.origin(item) !== origin) { log('blocked: page changed'); throw new AgentError('wrong_site', 'The page changed to another site. Nothing was filled.'); }
       item = this.#item(kind, itemId);
-      if (r.remember && newSite) this.vault.setCardSites(itemId, [...item.origins, origin]);
+      if (r.remember && newSite) this.vault.setCardSites(itemId, [...item.origins, ...spots]);
     }
     if (signal?.aborted) throw new AgentError('stopped', 'Stopped.');
     const data = kind === 'login' ? { username: item.username, password: item.password }
-      : { number: item.number, exp: item.exp, cvc: item.cvc, holder: item.holder };
+      : { number: item.number, exp: item.exp, cvc: item.cvc, holder: item.holder, postal: item.postal ?? '' };
     this.redactor.add(item.password ?? item.number);
     let filled;
-    try { filled = await target.fill(origin, data); } catch (e) { log('failed'); throw e; }
-    log(filled.length ? `filled ${filled.join(', ')}` : 'no matching fields');
+    try { filled = await target.fill(origin, data, via?.names ?? []); } catch (e) { log('failed'); throw e; }
+    log(filled.length ? `filled ${filled.join(', ')}${via?.names.length ? ` (${via.names.join(', ')})` : ''}` : 'no matching fields');
     if (!filled.length) throw new AgentError('no_fields', 'No matching fields are visible on this page.');
     return filled;
   }

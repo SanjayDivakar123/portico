@@ -114,10 +114,10 @@ export function buildMcpServer({ agent: owner, via = { taskId: null, listener: n
     const items = await broker.list(agent, k, origin, signal);
     return { items, ...(items.length || k === 'card' ? {} : { note: tab_id ? 'No saved login for this page.' : 'Pass tab_id to see logins for that page.' }) };
   });
-  tool('fill_saved_item', { uses: true, title: 'Fill a saved login or card', description: 'Fill a saved login or card into a page. You are told which fields were filled, not their values. Logins only fill on their own site.', input: { kind, item_id: z.string().max(60), tab_id: tabId }, label: 'Using a saved item' }, async ({ kind: k, item_id, tab_id }, signal) => {
+  tool('fill_saved_item', { uses: true, title: 'Fill a saved login or card', description: 'Fill a saved login or card into a page. You are told which fields were filled, not their values. Logins only fill on their own site. Cards also fill into the card forms of Stripe, Adyen, Braintree, Square and Checkout.com inside a page. It never presses a pay button.', input: { kind, item_id: z.string().max(60), tab_id: tabId }, label: 'Using a saved item' }, async ({ kind: k, item_id, tab_id }, signal) => {
     need(tab_id);
-    const filled = await broker.fill(agent, k, item_id, { tabId: tab_id, origin: (item) => (k === 'login' && item && driver.loginFrames?.(tab_id, item.origin).length ? item.origin : driver.origin(tab_id)), fill: (o, d) => driver.fill(tab_id, k, o, d, signal) }, signal);
-    return `Filled: ${filled.join(', ')}. The values are hidden from you.`;
+    const filled = await broker.fill(agent, k, item_id, { tabId: tab_id, origin: (item) => (k === 'login' && item && driver.loginFrames?.(tab_id, item.origin).length ? item.origin : driver.origin(tab_id)), via: k === 'card' && driver.cardSpots ? () => driver.cardSpots(tab_id, signal) : undefined, fill: (o, d, via) => driver.fill(tab_id, k, o, d, signal, via) }, signal);
+    return `Filled: ${filled.join(', ')}. The values are hidden from you.${k === 'card' ? ' Nothing was submitted.' : ''}`;
   });
   tool('reveal_saved_item', { title: 'Read a saved value', description: 'Get the actual value of a saved field. Needs its own permission, which is usually off. Prefer fill_saved_item.', input: { kind, item_id: z.string().max(60), field: z.enum(['username', 'password', 'number', 'exp', 'cvc', 'holder']) }, label: 'Asking for a saved value' }, async ({ kind: k, item_id, field }, signal) => broker.reveal(agent, k, item_id, field, signal));
 

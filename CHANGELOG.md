@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- Added: saved cards fill into payment frames from Stripe, Adyen, Braintree, Square and Checkout.com, including forms with one frame per field. The question names the shop and the payment company, and each pair is remembered on its own.
+- Added: billing postcode on saved cards.
+- Agent screenshots cover payment frames completely.
+- The packaged app refuses switches that could redirect addresses or skip certificate checks.
+
 ## 0.5.0
 
 - Added: an agent can work on several tasks at once, 1 to 10, 3 by default. Each task runs in its own process with its own tabs, approvals, progress and Stop.

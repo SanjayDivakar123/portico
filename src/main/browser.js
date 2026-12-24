@@ -1,6 +1,7 @@
 import { WebContentsView, session, app, shell as os, Menu, clipboard } from 'electron';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
+import { providerOf } from '../core/providers.js';
 import { id, readJson, writeJson, webOrigin, sameSite, AgentError } from '../core/util.js';
 
 const GAP = 8, STRIP = 44, PANEL = 348, DOT = ['violet', 'blue', 'teal', 'green', 'amber', 'rose', 'slate'];
@@ -411,19 +412,48 @@ export class Driver {
       await sleep(250, signal);
     }
   }
-  async fill(tid, kind, origin, data, signal) {
-    this.wc(tid); const at = kind === 'login' ? this.loginFrames(tid, origin) : this.frames(tid).filter((f) => f.top && f.origin === origin);
+  /**
+   * Frames a card may go into on this page: the page's own, and those of known payment companies. Every frame in between must belong to the
+   * page's site or to a payment company too. Otherwise an ad could bring its own card form.
+   */
+  cardFrames(tid) {
+    const top = this.origin(tid), fine = (f) => { for (let p = f.parent; p; p = p.parent) { const o = webOrigin(p.origin); if (o !== top && !providerOf(o) && !(o && sameSite(o, top))) return false; } return true; };
+    return this.frames(tid).filter((f) => f.origin === top || (providerOf(f.origin) && fine(f.frame))).map((f) => ({ ...f, name: f.origin === top ? null : providerOf(f.origin) }));
+  }
+  /** Where are there card fields right now? Asked before the person is, so the question can name the payment company. */
+  async cardSpots(tid, signal) {
+    this.wc(tid); const mine = this.cardFrames(tid), has = (f) => this.op(tid, 'cardFields', {}, signal, 3000, f.frame).catch(() => 0), n = await Promise.all(mine.map(has));
+    const names = [...new Set(mine.filter((f, i) => f.name && n[i]).map((f) => f.name))], page = mine.some((f, i) => !f.name && n[i]);
+    const other = names.length || page ? false : (await Promise.all(this.frames(tid).filter((f) => !mine.some((m) => m.frame === f.frame)).slice(0, 20).map(has))).some(Boolean);
+    return { page, names, other };
+  }
+  async fill(tid, kind, origin, data, signal, via = []) {
+    this.wc(tid); if (kind === 'card') return this.fillCard(tid, origin, data, signal, via);
+    const at = this.loginFrames(tid, origin);
     if (!at.length) throw new AgentError('wrong_site', 'The page changed to another site. Nothing was filled.');
     const done = [];
     for (const { frame } of at) { if (webOrigin(frame.origin) !== origin) continue; this.filled.add(frame.frameTreeNodeId); done.push(...await this.op(tid, 'fill', { kind, origin, data }, signal, 12_000, frame)); if (done.length) break; }
     return done;
+  }
+  /** Card forms are often split into one frame per field, so every frame gets a turn. `via`: the payment companies the person agreed to. */
+  async fillCard(tid, origin, data, signal, via) {
+    if (this.origin(tid) !== origin) throw new AgentError('wrong_site', 'The page changed to another site. Nothing was filled.');
+    const done = new Set();
+    // Twice: some forms show the expiry, code or postcode only once a card number is in.
+    for (let round = 0; round < 2; round++) { if (round) { if (!via.length || !done.size) break; await sleep(350, signal); }
+    for (const f of this.cardFrames(tid)) {
+      if (f.name && !via.includes(f.name)) continue; if (this.origin(tid) !== origin) break;
+      const at = webOrigin(f.frame.origin); if (at !== f.origin || (f.name && providerOf(at) !== f.name)) continue; // checked again right before sending
+      this.filled.add(f.frame.frameTreeNodeId); const got = await this.op(tid, 'fill', { kind: 'card', origin: at, data, provider: !!f.name, skip: [...done] }, signal, 12_000, f.frame).catch((e) => { if (f.top) throw e; return []; }); for (const x of got) done.add(x);
+    } }
+    return [...done];
   }
   /** Is there a sign-in form on show, in the page or a frame of the same origin? Used to tell a failed sign-in from a good one. */
   async loginState(tid, origin) { const all = await Promise.all(this.loginFrames(tid, origin).map(({ frame }) => this.op(tid, 'loginState', {}, null, 3000, frame).catch(() => null))); return all.find((s) => s?.password) ?? { password: false }; }
   async screenshot(tid, signal) {
     await this.settled(tid, signal);
     // Every frame hides its own secret fields. A frame that does not answer could be showing something we filled, so then there is no picture.
-    const frames = this.frames(tid), mask = (on, sig) => Promise.all(frames.map(({ frame, top }) => this.op(tid, 'mask', { on }, sig, top ? 12_000 : 2500, frame).catch((e) => { if (top || !on || this.filled.has(frame.frameTreeNodeId)) throw e; return ''; })));
+    const frames = this.frames(tid), mask = (on, sig) => Promise.all(frames.map(({ frame, top, origin }) => this.op(tid, 'mask', { on, cover: !top && !!providerOf(origin) }, sig, top ? 12_000 : 2500, frame).catch((e) => { if (top || !on || this.filled.has(frame.frameTreeNodeId)) throw e; return ''; })));
     const text = (await mask(true, signal)).join('\n');
     try {
       if (this.redactor.found(text)) throw new AgentError('secret_on_page', 'The page is showing a saved secret, so no picture was taken. Use read_page.');

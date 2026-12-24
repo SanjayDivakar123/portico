@@ -43,6 +43,14 @@ A random key encrypts the contents (AES-256-GCM). The passphrase wraps that key 
 
 A tab's owner is what gives an agent access to it, and what the tag in the sidebar shows. Both end together: when the task the tab was opened in finishes, fails or is stopped, or after five minutes without a call outside a task. Not while a call is running or a question is waiting for the person.
 
+## Card forms in payment frames
+
+- Only exact https hosts of five payment companies (`src/core/providers.js`). The main process reads the frame's real origin, before asking and again right before sending, and the frame checks its own address too.
+- Every frame between the page and the card form must belong to the shop's site or to a payment company. An ad cannot bring its own real Stripe form and collect a card.
+- The person sees the shop and the company. "Don't ask again" covers that pair, not the shop with another company, and not the company in another shop.
+- The card details reach the isolated code in each approved frame, which writes only the fields that frame shows.
+- Portico has no code that submits a form after filling a card. An agent can still click a pay button that is on the shop's own page, as with any button.
+
 ## Several tasks at once
 
 The connector tells the browser which task each call is for. The main process checks that the task belongs to that agent and is running, and refuses the call otherwise. A task can only use tabs it opened or that were shared with it, even when the agent may use all tabs, for as long as the other task runs. Approvals are bound to the task that asked. This keeps tasks from getting in each other's way; it is not a wall against a hostile agent, because all its tasks share one token.
@@ -74,6 +82,6 @@ Only a person can start an import. Source files are copied before reading and ne
 - **A page on the correct site that is itself compromised** can read what is filled into it.
 - Security codes (3 or 4 digits) are hidden in their field but too short to remove from other text.
 - An agent that can fill a weak password could test guesses by looking for text being hidden.
-- Payment provider frames are not read, and a card you typed there yourself could show in an agent's screenshot.
+- Agents cannot read payment frames, and pictures cover them.
 - An agent can open addresses on your own network from its tabs.
 - No outside security review has been done. That should happen before other people store real cards in it.

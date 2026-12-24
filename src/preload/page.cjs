@@ -125,14 +125,15 @@ function cardField(el) {
   const m = /\bcc-(number|exp-month|exp-year|exp|csc|name)\b/.exec(ac);
   if (m) return m[1];
   if (el.localName !== 'input' || !/^(text|tel|number|password)$/.test(el.type)) return null;
-  const h = `${el.name} ${el.id} ${el.placeholder} ${el.getAttribute('aria-label') ?? ''}`.toLowerCase();
+  const h = `${el.name} ${el.id} ${el.placeholder} ${el.getAttribute('aria-label') ?? ''} ${el.dataset.fieldtype ?? ''} ${el.dataset.elementsStableFieldName ?? ''}`.toLowerCase();
   if (/card.?(number|no\b|num)|cc.?num/.test(h)) return 'number';
   if (/\b(cvc|cvv|csc)\d?\b|security.?code|card.?code/.test(h)) return 'csc';
   if (/exp/.test(h) && /card|cc|mm|exp(iry|iration|\b)/.test(h)) return /month|mm\s*$/.test(h) && !/yy/.test(h) ? 'exp-month' : /year/.test(h) && !/mm/.test(h) ? 'exp-year' : 'exp';
   if (/name.?on.?card|card.?holder|cc.?name/.test(h)) return 'name';
   return null;
 }
-function fill({ origin, kind, data }) {
+const isPostal = (el) => el.localName === 'input' && /^(text|tel|)$/.test(el.type) && (/postal-code/.test(el.autocomplete) || /postal|zip|post.?code/.test(`${el.name} ${el.id} ${el.getAttribute('aria-label') ?? ''}`.toLowerCase()));
+async function fill({ origin, kind, data, provider = false, skip = [] }) {
   if (location.origin !== origin) throw new Error('wrong_site'); // the main process picked this frame and checked the page around it
   const put = (el, v) => { if (!v) return false; guarded.add(new WeakRef(el)); setValue(el, v); wrote(el, 'vault'); return true; };
   const done = [], all = fields();
@@ -147,38 +148,48 @@ function fill({ origin, kind, data }) {
     if (user && put(user, data.username)) { guarded.forEach((r) => r.deref() === user && guarded.delete(r)); done.push('username'); } // a username is not secret
     if (pw && put(pw, data.password)) done.push('password');
   } else {
-    const [mm, yy] = data.exp.split('/'); const seen = new Set();
-    const v = { number: data.number, csc: data.cvc, name: data.holder, exp: `${mm}/${yy}`, 'exp-month': mm, 'exp-year': yy };
-    const say = { number: 'card number', csc: 'security code', name: 'name', exp: 'expiry', 'exp-month': 'expiry month', 'exp-year': 'expiry year' };
+    const [mm, yy] = data.exp.split('/'); const seen = new Set(), put2 = [];
+    const v = { number: data.number, csc: data.cvc, name: data.holder, exp: `${mm}/${yy}`, 'exp-month': mm, 'exp-year': yy, postal: data.postal };
+    const say = { number: 'card number', csc: 'security code', name: 'name', exp: 'expiry', 'exp-month': 'expiry month', 'exp-year': 'expiry year', postal: 'postcode' };
     for (const el of all) {
-      const f = cardField(el);
-      if (!f || seen.has(f)) continue;
+      const f = cardField(el) ?? (provider && isPostal(el) ? 'postal' : null); // a shop's own postcode field may be for delivery
+      if (!f || seen.has(f) || skip.includes(say[f]) || el.getAttribute('aria-hidden') === 'true') continue;
       if (leaves(el)) throw new Error('insecure_form');
       let val = v[f];
       if (el.localName === 'select') { const o = [...el.options].find((x) => [x.value, x.text.trim()].some((s) => s === val || s === String(+val) || s === `20${val}`)); if (!o) continue; val = o.value; }
       else if (f === 'exp-year' && (el.maxLength === 4 || /yyyy/i.test(el.placeholder))) val = `20${yy}`;
-      if (put(el, val)) { seen.add(f); done.push(say[f]); }
+      if (put(el, val)) { seen.add(f); put2.push([el, val, say[f]]); }
     }
+    if (provider && put2.length) await settle(put2); for (const [el, , what] of put2) if (el.value) done.push(what);
   }
   return done;
 }
+/** Some card forms only believe an edit that looks typed. If the value did not stick, insert it as text. Never presses a key. */
+async function settle(list) {
+  const bare = (s) => String(s).replace(/\D/g, '') || String(s).trim(); await new Promise((r) => setTimeout(r, 60)); // one wait for all: timers are slow in tabs that are not on screen
+  for (const [el, v] of list) if (bare(el.value) !== bare(v) && el.localName !== 'select') { el.focus({ preventScroll: true }); el.select(); agentTyping = true; try { el.ownerDocument.execCommand('insertText', false, v); } finally { agentTyping = false; } wrote(el, 'vault'); }
+}
 /** Hides secret fields while an agent's screenshot is taken. */
-let masked = [];
-function mask(on) {
+let masked = [], cover = null;
+function mask(on, whole = false) {
+  // Card forms of payment companies keep copies of the number in odd places, so the whole frame is covered.
+  cover?.remove(); cover = null; if (on && whole && document.documentElement) { cover = document.createElement('div'); cover.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;background:#c9cfd3'; document.documentElement.append(cover); }
   for (const [el, a, b] of masked) { el.style.setProperty('-webkit-text-security', a); el.style.setProperty('color', b); }
   masked = [];
   if (on) for (const el of deep(document)) if (secretField(el) && el.value) {
     masked.push([el, el.style.getPropertyValue('-webkit-text-security'), el.style.getPropertyValue('color')]);
     el.style.setProperty('-webkit-text-security', 'disc', 'important'); if (el.localName === 'select') el.style.setProperty('color', 'transparent', 'important');
   }
-  return new Promise((r) => { const t = setTimeout(() => r(pageText()), 300); requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); r(pageText()); })); });
+  const text = () => (cover ? '' : pageText());
+  return new Promise((r) => { const t = setTimeout(() => r(text()), 300); requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); r(text()); })); });
 }
 // All text the page shows, except fields that are masked above.
 const pageText = () => `${document.body?.innerText ?? ''}\n${deep(document).filter((e) => !secretField(e)).map((e) => e.value).join('\n')}`;
 
 const OPS = {
-  read: readPage, locate: (a) => locate(a.ref), type, select, fill, mask: (a) => mask(a.on),
+  read: readPage, locate: (a) => locate(a.ref), type, select, fill, mask: (a) => mask(a.on, a.cover),
   clickNode: (a) => { get(a.ref).click(); return true; },
+  cardFields: () => (innerWidth < 20 || innerHeight < 8 ? 0 : fields().filter((e) => cardField(e) && e.getAttribute('aria-hidden') !== 'true').length),
   loginState: () => { const pws = fields().filter((e) => e.type === 'password' && isPassword(e)); return { password: pws.length > 0, empty: pws.length > 0 && pws.every((e) => !e.value), error: says(pws[0]) }; },
   hasText: (a) => (document.body?.innerText ?? '').toLowerCase().includes(a.text.toLowerCase()),
   scroll: (a) => { const h = innerHeight * 0.85; const el = document.scrollingElement; if (a.direction === 'top') el.scrollTo(0, 0); else if (a.direction === 'bottom') el.scrollTo(0, el.scrollHeight); else scrollBy({ top: a.direction === 'up' ? -h : h, behavior: 'instant' }); return { at: Math.round(scrollY), of: el.scrollHeight - innerHeight }; },

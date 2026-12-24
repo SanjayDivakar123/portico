@@ -26,7 +26,7 @@ const ROOT = path.resolve(import.meta.dirname, '../..');
 const UI = 'portico-ui://app/';
 
 // A shipped copy must not be drivable from outside: these switches would bypass every permission.
-if (app.isPackaged && ['remote-debugging-port', 'remote-debugging-pipe', 'inspect', 'inspect-brk', 'remote-allow-origins', 'load-extension'].some((s) => app.commandLine.hasSwitch(s))) {
+if (app.isPackaged && ['remote-debugging-port', 'remote-debugging-pipe', 'inspect', 'inspect-brk', 'remote-allow-origins', 'load-extension', 'host-resolver-rules', 'host-rules', 'ignore-certificate-errors', 'ignore-certificate-errors-spki-list', 'disable-web-security'].some((s) => app.commandLine.hasSwitch(s))) {
   console.error('Debugging switches are not allowed.'); process.exit(1);
 }
 // The vault has its own passphrase, so the macOS keychain is never touched.
@@ -364,7 +364,7 @@ const api = {
   allowSave: (site) => { browser.settings.neverSave = (browser.settings.neverSave ?? []).filter((x) => x !== site); browser.changed(); },
   fillMine: () => {
     const t = browser.active; if (!t) return; if (!vault.unlocked) return openOverlay({ mode: 'unlock' });
-    const origin = driver.origin(t.id), put = (kind, item) => { const data = kind === 'login' ? item : { number: item.number, exp: item.exp, cvc: item.cvc, holder: item.holder }; redactor.add(item.password ?? item.number); driver.fill(t.id, kind, item.origin ?? origin, data).catch(() => {}); };
+    const origin = driver.origin(t.id), put = (kind, item) => { const data = kind === 'login' ? item : { number: item.number, exp: item.exp, cvc: item.cvc, holder: item.holder, postal: item.postal ?? '' }; redactor.add(item.password ?? item.number); const go = (via) => driver.fill(t.id, kind, item.origin ?? origin, data, null, via); (kind === 'card' ? driver.cardSpots(t.id).then((x) => go(x.names)) : go([])).catch(() => {}); };
     if (!origin || !originIsSecure(origin)) return;
     const fits = driver.loginOrigins(t.id).filter(originIsSecure), logins = vault.logins().filter((l) => fits.includes(l.origin));
     browser.pop(Menu.buildFromTemplate([...(logins.length ? logins.map((l) => ({ label: l.username || l.title, click: () => put('login', vault.login(l.id)) })) : [{ label: 'No saved login for this site', enabled: false }]), { type: 'separator' }, ...vault.cards().map((c) => ({ label: `${c.label} (${c.last4})`, click: () => put('card', vault.card(c.id)) })), { type: 'separator' }, { label: 'Passwords and Cards…', click: () => api.view('vault') }]));

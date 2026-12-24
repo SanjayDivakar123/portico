@@ -147,7 +147,7 @@ export class Vault extends EventEmitter {
     const cvc = String(input.cvc || old?.cvc || '').trim();
     if (cvc && !/^\d{3,4}$/.test(cvc)) throw new Error('The security code is 3 or 4 digits.');
     const item = { id: old?.id ?? id('card_'), label: String(input.label || `${brand(number)} ${number.slice(-4)}`).slice(0, 120),
-      holder: String(input.holder ?? '').slice(0, 200), number, exp: `${m[1].padStart(2, '0')}/${m[2]}`, cvc,
+      holder: String(input.holder ?? '').slice(0, 200), postal: String(input.postal ?? old?.postal ?? '').trim().slice(0, 20), number, exp: `${m[1].padStart(2, '0')}/${m[2]}`, cvc,
       origins: old?.origins ?? [], updated: Date.now() };
     this.#put('cards', item);
     return item.id;
@@ -157,7 +157,8 @@ export class Vault extends EventEmitter {
   setCardSites(cardId, origins) {
     const c = this.card(cardId);
     if (!c) throw new Error('No such card.');
-    c.origins = [...new Set(origins.map(webOrigin).filter((o) => o && originIsSecure(o)))];
+    // "https://shop.example", or "https://shop.example via Stripe" when the card goes into that company's frame there.
+    c.origins = [...new Set(origins.map((x) => { const [o, via] = String(x).split(' via '), site = webOrigin(o); return site && originIsSecure(site) ? (via ? `${site} via ${via.slice(0, 40)}` : site) : null; }).filter(Boolean))];
     this.#save();
   }
   importLogins(rows) {

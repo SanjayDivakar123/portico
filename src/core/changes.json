@@ -1,4 +1,10 @@
 {
+ "0.6.0": [
+  "Saved cards now fill into the card forms of Stripe, Adyen, Braintree, Square and Checkout.com, which many shops use.",
+  "The question names both the shop and the payment company. Nothing is ever submitted for you.",
+  "Forms from other companies, lookalike addresses and forms brought in by ads get nothing.",
+  "Cards can have a billing postcode."
+ ],
  "0.5.0": [
   "One agent can work on several tasks at the same time. Choose how many under Agents (1 to 10, 3 at first); the rest wait their turn.",
   "Each task has its own tabs, progress and Stop button. Stopping or finishing one leaves the others alone.",
