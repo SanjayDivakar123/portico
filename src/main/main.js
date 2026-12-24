@@ -14,6 +14,8 @@ import { AgentServer } from '../core/server.js';
 import { id, webOrigin, originIsSecure, readJson } from '../core/util.js';
 import { Browser, Driver, SEARCH } from './browser.js';
 import { Peek } from './peek.js';
+import { Importer, PASSWORD_STEPS } from '../core/importers.js';
+import { Bookmarks } from '../core/bookmarks.js';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const UI = 'portico-ui://app/';
@@ -31,6 +33,7 @@ if (profile) app.setPath('userData', path.resolve(profile));
 if (!app.requestSingleInstanceLock()) app.quit();
 protocol.registerSchemesAsPrivileged([{ scheme: 'portico-ui', privileges: { standard: true, secure: true } }]);
 
+let importer, imported = null, bookmarks;
 let win, shellView, overlayView, peekView, peek, browser, driver, vault, registry, audit, broker, tasks, activity, server, redactor;
 let overlay = { mode: null }, pagePrompts = [], saveOffer = null, find = null, remoteError = null, connectorPath, quitting = false;
 
@@ -49,6 +52,10 @@ const start = async () => {
   tasks = new Tasks(path.join(dir, 'tasks.json'));
   activity = new Activity(registry);
   broker = new Broker({ vault, registry, audit, redactor });
+
+  bookmarks = new Bookmarks(path.join(dir, 'bookmarks.json'));
+  // Tests point this at made-up profiles.
+  importer = new Importer({ home: app.commandLine.getSwitchValue('import-home') || undefined, scratch: path.join(dir, 'import-tmp') }); fs.rmSync(path.join(dir, 'import-tmp'), { recursive: true, force: true });
 
   // ---- the browser's own pages, on a separate session that web pages never share
   const ui = session.fromPartition('portico-ui');
@@ -77,7 +84,8 @@ const start = async () => {
   browser = new Browser({ dir, win, shellView, overlayView });
   peek = browser.peek = new Peek({ win, view: peekView, browser, cursor: () => screen.getCursorScreenPoint(), blocked: () => overlayView.getVisible() });
   driver = new Driver(browser, redactor);
-  browser.on('session', setupSession);
+  browser.on('session', setupSession); browser.on('folder', (o) => openOverlay({ mode: 'folder', ...o }));
+  if (browser.first) browser.ui.view = 'import';
 
   // The connector lives at a stable path so moving the app does not break paired agents.
   const connectorSource = app.isPackaged ? path.join(process.resourcesPath, 'connector/portico-agent.mjs') : path.join(ROOT, 'connector/portico-agent.mjs');
@@ -89,7 +97,7 @@ const start = async () => {
 
   // ---- events
   browser.on('change', push);
-  for (const [e, name] of [[vault, 'change'], [registry, 'change'], [tasks, 'change'], [server, 'change']]) e.on(name, push);
+  for (const [e, name] of [[vault, 'change'], [registry, 'change'], [tasks, 'change'], [server, 'change'], [bookmarks, 'change']]) e.on(name, push);
   activity.on('change', () => strips());
   audit.on('add', () => shellView.webContents.send('audit'));
   broker.on('prompts', () => { attention(); showOverlay(); });
@@ -194,7 +202,7 @@ function state() {
     vault: { exists: vault.exists, unlocked: vault.unlocked, here: vault.unlocked && b.active ? vault.logins().filter((l) => l.origin === webOrigin(b.active.url)).length : 0 },
     agents: registry.list().map(({ tokenHash, hint, ...a }) => ({ ...a, busy: activity.current().some((x) => x.agentId === a.id), hint, grant: vault.unlocked ? vault.grant(tokenHash) : null })),
     pairing: registry.pendingCode, remote: { address: server.remote ?? null, error: remoteError, port: server.port },
-    tasks: tasks.list().slice(-60).reverse(), version: app.getVersion(),
+    tasks: tasks.list().slice(-60).reverse(), version: app.getVersion(), first: browser.first, bookmarks: { count: bookmarks.items.length, here: !!b.active && bookmarks.has(b.active.url) },
   };
 }
 const overlayState = (s) => ({ ...s, overlay, prompts: [...broker.prompts(), ...pagePrompts.map(({ answer, ...p }) => p)] });
@@ -211,10 +219,11 @@ const COMMANDS = () => [
   ['New Space', 'space new', () => openOverlay({ mode: 'space' })], ['Split View with New Tab', 'split', () => splitNew()], ['Leave Split View', 'unsplit split', () => browser.unsplit(), !!browser.splitOf(browser.space.active)],
   ['Send a Task to an Agent', 'task agent', () => api.panel(true)], ['Agents', 'agent pair mcp settings', () => api.view('agents')], ['Passwords and Cards', 'vault passwords cards settings', () => api.view('vault')], ['Vault Activity', 'audit log settings', () => api.view('activity')], ['Settings', 'preferences general', () => api.view('general')],
   ['Stop All Agents', 'stop agent', () => activity.stop(), registry.list().length > 0], ['Lock Vault', 'lock vault', () => vault.lock(), vault.unlocked], ['Pin or Unpin Tab', 'pin unpin', () => browser.active && browser.move(browser.active.id, { pinned: !browser.active.pinned }), !!browser.active],
+  ['Bookmark This Page', 'bookmark save', () => api.bookmarkPage(), !!browser.active], ['Bookmarks', 'bookmarks', () => api.view('bookmarks')], ['Import from Another Browser', 'import arc chrome firefox safari edge brave', () => api.view('import')],
   ['Clear Today Tabs', 'clear archive', () => browser.clearToday()], ['Reopen Closed Tab', 'reopen archive', () => browser.reopen(), browser.archive.length > 0], ['Hide or Show Sidebar', 'sidebar', () => api.toggleSidebar()],
   ...browser.spaces.filter((s) => s.id !== browser.spaceId).map((s) => [`Go to ${s.name}`, `space ${s.name}`, () => browser.setSpace(s.id)]),
 ].filter((c) => c[3] !== false);
-let splitFrom = null;
+let splitFrom = null, csvFile = null;
 const splitNew = () => { if (!browser.active) return openOverlay({ mode: 'command' }); splitFrom = browser.space.active; openOverlay({ mode: 'command', split: true }); };
 
 function suggest(q) {
@@ -228,7 +237,8 @@ function suggest(q) {
   const cmds = COMMANDS().filter(([t, k]) => s.length > 1 && hit(t, k)).slice(0, 4).map(([title]) => ({ kind: 'command', title }));
   const seen = new Set([url, ...tabs.map((t) => t.url)]);
   const hist = browser.history.filter((h) => !seen.has(h.url) && hit(h.title, h.url)).sort((a, b) => b.n - a.n).slice(0, 6).map((h) => ({ kind: 'history', title: h.title || h.url, sub: h.url.replace(/^https?:\/\/(www\.)?/, ''), url: h.url }));
-  return [...out, ...tabs, ...cmds, ...hist].slice(0, 9);
+  const marks = bookmarks.items.filter((b) => !seen.has(b.url) && hit(b.title, b.url)).slice(0, 4).map((b) => { seen.add(b.url); return { kind: 'bookmark', title: b.title, sub: b.folder || b.url.replace(/^https?:\/\/(www\.)?/, ''), url: b.url }; });
+  return [...out, ...tabs, ...cmds, ...marks, ...hist.filter((h) => !marks.some((m) => m.url === h.url))].slice(0, 9);
 }
 
 // ---- everything the UI may ask for. Agents have no route here.
@@ -258,7 +268,7 @@ const api = {
   sidebar: (w) => { browser.ui.sidebar = Math.round(Math.min(420, Math.max(210, +w))); browser.layout(); }, toggleSidebar: () => { browser.ui.hidden = !browser.ui.hidden; peek.sync({ hint: true }); browser.layout(); },
   peekHold: (why, on) => { if (!peek.open) return; if (on) peek.hold.add(String(why)); else peek.hold.delete(String(why)); },
   panel: (on) => { browser.ui.panel = on ?? !browser.ui.panel; browser.layout(); if (browser.ui.panel) { shellView.webContents.focus(); shellView.webContents.send('focus-task'); } },
-  view: (v) => { browser.ui.view = ['page', 'agents', 'vault', 'activity', 'general'].includes(v) ? v : 'page'; browser.layout(); browser.focusPage(); },
+  view: (v) => { browser.ui.view = ['page', 'agents', 'vault', 'bookmarks', 'import', 'activity', 'general'].includes(v) ? v : 'page'; browser.layout(); browser.focusPage(); },
   find: (text, opts = {}) => {
     const wc = browser.active?.view?.webContents; if (!wc) return;
     if (text === null) { find = null; wc.stopFindInPage('keepSelection'); strips(); browser.focusPage(); return; }
@@ -303,10 +313,28 @@ const api = {
   vaultItems: () => ({ logins: vault.logins(), cards: vault.cards() }), saveLogin: (l) => vault.saveLogin(l), saveCard: (c) => vault.saveCard(c), removeItem: (k, i) => vault.remove(k, i), forgetSites: (c) => vault.setCardSites(c, []),
   reveal: (k, i, f) => (k === 'card' ? vault.card(i) : vault.login(i))?.[f] ?? '',
   copy: (k, i, f) => { const v = (k === 'card' ? vault.card(i) : vault.login(i))?.[f]; if (!v) return; clipboard.writeText(v); setTimeout(() => { if (clipboard.readText() === v) clipboard.clear(); }, 30_000); },
+  // folders and bookmarks
+  toggleFolder: (f) => browser.toggleFolder(browser.spaceId, f), folderMenu: (f) => browser.folderMenu(f), dropFolder: (t, f) => browser.setFolder(t, f),
+  saveFolder: ({ tab, folder, name }) => { overlay = { mode: null }; showOverlay(); if (!String(name).trim()) return; if (tab) browser.setFolder(tab, name); else browser.renameFolder(browser.spaceId, folder, name); },
+  bookmarks: () => bookmarks.items, bookmarkPage: () => { const t = browser.active; if (!t) return; const old = bookmarks.items.find((b) => b.url === t.url); if (old) bookmarks.remove(old.id); else bookmarks.add({ url: t.url, title: t.title }); },
+  removeBookmark: (i) => bookmarks.remove(i), openBookmark: (i) => { const b = bookmarks.items.find((x) => x.id === i); if (b) browser.create({ url: b.url }); },
+  // import from another browser. No agent tool leads here.
+  importSources: () => importer.detect(), importProfiles: (s) => importer.profiles(s),
+  importPreview: (s, p) => { imported = importer.read(s, p); const all = imported.spaces.flatMap((x) => x.tabs); return { problems: imported.problems, bookmarks: imported.bookmarks.length, history: imported.history.length, spaces: imported.spaces.map((x) => x.name), pinned: all.filter((t) => t.pinned).length, open: all.filter((t) => !t.pinned).length, extensions: imported.extensions.length }; },
+  importRun: (want = {}) => {
+    if (!imported || (want.from && want.from !== imported.key)) throw new Error('Choose a browser first.'); const d = imported, out = {};
+    if (want.bookmarks) out.bookmarks = bookmarks.merge(d.bookmarks); if (want.history) out.history = browser.importHistory(d.history);
+    if (want.pinned || want.open) out.tabs = browser.importSpaces(d.spaces, { pinned: !!want.pinned, open: !!want.open }); if (want.extensions) out.extensions = d.extensions;
+    imported = null; browser.first = false; push(); return out;
+  },
+  importDone: () => { imported = null; browser.first = false; push(); }, passwordSteps: (s) => PASSWORD_STEPS.steps(s) ?? [],
+  openAccess: () => os.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles'),
   importCsv: async () => {
     const r = await dialog.showOpenDialog(win, { message: 'Choose a password export (CSV)', filters: [{ name: 'CSV', extensions: ['csv'] }], properties: ['openFile'] });
-    return r.canceled ? null : vault.importLogins(parseCsv(fs.readFileSync(r.filePaths[0], 'utf8')));
+    if (r.canceled) return null; csvFile = r.filePaths[0]; const rows = parseCsv(fs.readFileSync(csvFile, 'utf8')); if (!rows.some((x) => x.password !== undefined && x.url !== undefined)) throw new Error('That file is not a password export. It needs url, username and password columns.');
+    return { ...vault.importLogins(rows), file: path.basename(csvFile) };
   },
+  deleteCsv: () => { if (csvFile) fs.rmSync(csvFile); csvFile = null; },
   saveOffer: (yes) => { const o = saveOffer; if (yes && o) { if (!vault.unlocked) return openOverlay({ mode: 'unlock' }); const same = vault.logins().find((l) => l.origin === o.site && l.username === o.username); vault.saveLogin({ id: same?.id, title: same?.title, origin: o.site, username: o.username, password: o.password }); } saveOffer = null; strips(); },
   fillMine: () => {
     const t = browser.active; if (!t) return; if (!vault.unlocked) return openOverlay({ mode: 'unlock' });
@@ -320,17 +348,17 @@ const api = {
 };
 
 function buildMenu() {
-  const k = (label, accelerator, click, more = {}) => ({ label, accelerator, click, ...more });
+  const k = (label, accelerator, click, more = {}) => ({ label, ...(accelerator ? { accelerator } : {}), click, ...more });
   const wc = () => browser.active?.view?.webContents;
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'Portico', submenu: [{ role: 'about' }, { type: 'separator' }, k('Settings…', 'Cmd+,', () => api.view('general')), { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
-    { label: 'File', submenu: [k('New Tab', 'Cmd+T', () => (overlay.mode === 'command' && !overlay.edit ? api.closeOverlay() : api.command())), k('Open Address', 'Cmd+L', () => api.command(true)), k('Reopen Closed Tab', 'Cmd+Shift+T', () => browser.reopen()), { type: 'separator' }, k('Close Tab', 'Cmd+W', () => (overlay.mode ? api.closeOverlay() : browser.ui.view !== 'page' ? api.view('page') : browser.active ? browser.close(browser.active.id) : null)) ] },
+    { label: 'File', submenu: [k('New Tab', 'Cmd+T', () => (overlay.mode === 'command' && !overlay.edit ? api.closeOverlay() : api.command())), k('Open Address', 'Cmd+L', () => api.command(true)), k('Reopen Closed Tab', 'Cmd+Shift+T', () => browser.reopen()), k('Import from Another Browser…', null, () => api.view('import')), { type: 'separator' }, k('Close Tab', 'Cmd+W', () => (overlay.mode ? api.closeOverlay() : browser.ui.view !== 'page' ? api.view('page') : browser.active ? browser.close(browser.active.id) : null)) ] },
     { role: 'editMenu' },
     { label: 'View', submenu: [k('Find in Page', 'Cmd+F', () => api.find(find?.text ?? '')), { type: 'separator' }, k('Reload', 'Cmd+R', () => browser.nav('reload')), k('Back', 'Cmd+[', () => browser.nav('back')), k('Forward', 'Cmd+]', () => browser.nav('forward')), { type: 'separator' },
       k('Zoom In', 'Cmd+Plus', () => wc()?.setZoomLevel(wc().getZoomLevel() + 0.5)), k('Zoom In', 'Cmd+=', () => wc()?.setZoomLevel(wc().getZoomLevel() + 0.5), { visible: false }), k('Zoom Out', 'Cmd+-', () => wc()?.setZoomLevel(wc().getZoomLevel() - 0.5)), k('Actual Size', 'Cmd+0', () => wc()?.setZoomLevel(0)), { type: 'separator' },
       k('Hide or Show Sidebar', 'Cmd+S', () => api.toggleSidebar()), k('Split View', 'Ctrl+Shift+=', splitNew), k('Leave Split View', 'Ctrl+Shift+-', () => browser.unsplit()), { role: 'togglefullscreen' }, k('Developer Tools', 'Alt+Cmd+I', () => wc()?.toggleDevTools())] },
     { label: 'Spaces', submenu: [k('New Space…', 'Ctrl+Shift+N', () => openOverlay({ mode: 'space' })), k('Next Space', 'Alt+Cmd+Right', () => browser.stepSpace(1)), k('Previous Space', 'Alt+Cmd+Left', () => browser.stepSpace(-1)), { type: 'separator' }, ...Array.from({ length: 9 }, (_, i) => k(`Space ${i + 1}`, `Ctrl+${i + 1}`, () => browser.spaces[i] && browser.setSpace(browser.spaces[i].id)))] },
-    { label: 'Tabs', submenu: [k('Pin or Unpin', 'Cmd+D', () => browser.active && browser.move(browser.active.id, { pinned: !browser.active.pinned })), k('Next Tab', 'Alt+Cmd+Down', () => step(1)), k('Previous Tab', 'Alt+Cmd+Up', () => step(-1)), { type: 'separator' }, ...Array.from({ length: 9 }, (_, i) => k(`Tab ${i + 1}`, `Cmd+${i + 1}`, () => { const t = ordered()[i]; if (t) browser.activate(t.id); }, { visible: false })), k('Fill Password or Card', 'Cmd+Shift+L', () => api.fillMine())] },
+    { label: 'Tabs', submenu: [k('Pin or Unpin', 'Cmd+D', () => browser.active && browser.move(browser.active.id, { pinned: !browser.active.pinned })), k('Bookmark This Page', 'Cmd+Shift+D', () => api.bookmarkPage()), k('Next Tab', 'Alt+Cmd+Down', () => step(1)), k('Previous Tab', 'Alt+Cmd+Up', () => step(-1)), { type: 'separator' }, ...Array.from({ length: 9 }, (_, i) => k(`Tab ${i + 1}`, `Cmd+${i + 1}`, () => { const t = ordered()[i]; if (t) browser.activate(t.id); }, { visible: false })), k('Fill Password or Card', 'Cmd+Shift+L', () => api.fillMine())] },
     { label: 'Agents', submenu: [k('Tasks', 'Cmd+J', () => api.panel()), k('Agents Settings', 'Cmd+Shift+A', () => api.view('agents')), k('Passwords and Cards', 'Cmd+Shift+P', () => api.view('vault')), { type: 'separator' }, k('Stop All Agents', 'Cmd+.', () => activity.stop())] },
     { role: 'windowMenu' },
   ]));

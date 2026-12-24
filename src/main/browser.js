@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { id, readJson, writeJson, webOrigin, AgentError } from '../core/util.js';
 
 const GAP = 8, STRIP = 44, PANEL = 348, DOT = ['violet', 'blue', 'teal', 'green', 'amber', 'rose', 'slate'];
-const HOUR = 3600_000;
+const HOUR = 3600_000, MAX_HISTORY = 12_000;
 const PAGE_PRELOAD = path.join(import.meta.dirname, '../preload/page.cjs');
 const sleep = (ms, signal) => new Promise((r, j) => { const t = setTimeout(r, ms); signal?.addEventListener('abort', () => { clearTimeout(t); j(new AgentError('stopped', 'Stopped.')); }, { once: true }); });
 export const SEARCH = { google: ['Google', 'https://www.google.com/search?q='], duckduckgo: ['DuckDuckGo', 'https://duckduckgo.com/?q='], bing: ['Bing', 'https://www.bing.com/search?q='], brave: ['Brave Search', 'https://search.brave.com/search?q='] };
@@ -14,7 +14,7 @@ export class Browser extends EventEmitter {
   constructor({ dir, win, shellView, overlayView }) {
     super();
     Object.assign(this, { win, shellView, overlayView, file: path.join(dir, 'session.json'), historyFile: path.join(dir, 'history.json') });
-    const s = readJson(this.file, null);
+    const s = readJson(this.file, null); this.first = !s;
     this.spaces = s?.spaces?.length ? s.spaces : [{ id: 'space_home', name: 'Home', color: 'green', own: false, active: null }];
     this.spaceId = this.spaces.some((x) => x.id === s?.spaceId) ? s.spaceId : this.spaces[0].id;
     this.tabs = new Map((s?.tabs ?? []).filter((t) => webOrigin(t.url) && this.spaces.some((x) => x.id === t.spaceId)).map((t) => [t.id, { ...t, view: null }]));
@@ -60,7 +60,7 @@ export class Browser extends EventEmitter {
 
   // ---- tabs
   session(space) {
-    const part = space.own ? `persist:${space.id}` : 'persist:main';
+    const part = space.own ? `persist:${/^[\w-]{1,80}$/.test(space.part ?? '') ? space.part : space.id}` : 'persist:main';
     const ses = session.fromPartition(part);
     if (!this.sessions.has(ses)) { this.sessions.add(ses); this.emit('session', ses); }
     return ses;
@@ -139,7 +139,7 @@ export class Browser extends EventEmitter {
   }
   visit(url) {
     const i = this.history.findIndex((h) => h.url === url); const old = i >= 0 ? this.history.splice(i, 1)[0] : { url, title: '', n: 0 };
-    old.n++; old.t = Date.now(); this.history.unshift(old); this.history.length = Math.min(this.history.length, 4000); this.historyDirty = true;
+    old.n++; old.t = Date.now(); this.history.unshift(old); this.history.length = Math.min(this.history.length, MAX_HISTORY); this.historyDirty = true;
   }
   activate(tid) {
     const t = this.tabs.get(tid); if (!t) return;
@@ -176,13 +176,44 @@ export class Browser extends EventEmitter {
     for (const t of [...this.tabs.values()]) if (!t.pinned && !shown.has(t.id) && !this.agentLive.has(t.id) && !t.audible && Date.now() - t.last > h * HOUR) this.drop(t);
     this.changed();
   }
-  move(tid, { pinned, before = null }) {
+  move(tid, { pinned, before = null, folder }) {
     const t = this.tabs.get(tid); if (!t) return;
     if (pinned !== t.pinned) { t.pinned = pinned; t.home = pinned ? t.url : null; }
+    t.folder = !pinned ? '' : folder ?? (before ? this.tabs.get(before)?.folder ?? '' : ''); // dropped next to a tab in a folder: joins it
     const list = [...this.tabs.entries()].filter(([k]) => k !== tid);
     const at = before ? list.findIndex(([k]) => k === before) : -1;
     list.splice(at < 0 ? list.length : at, 0, [tid, t]);
     this.tabs = new Map(list); this.changed();
+  }
+  // ---- folders of pinned tabs. A folder is only a name on its tabs, so an empty one disappears.
+  folders(sid = this.spaceId) { return [...new Set(this.inSpace(sid).filter((t) => t.pinned && t.folder).map((t) => t.folder))]; }
+  setFolder(tid, name) { const t = this.tabs.get(tid); if (!t) return; if (!t.pinned) { t.pinned = true; t.home = t.url; } t.folder = String(name ?? '').trim().slice(0, 80); if (t.folder) this.ui.folders = { ...this.ui.folders, [`${t.spaceId}/${t.folder}`]: true }; this.changed(); }
+  renameFolder(sid, from, to) { for (const t of this.inSpace(sid)) if (t.folder === from) t.folder = String(to).trim().slice(0, 80); else if (to && t.folder?.startsWith(`${from} / `)) t.folder = `${to}${t.folder.slice(from.length)}`.slice(0, 80); const f = { ...this.ui.folders }; f[`${sid}/${to}`] = f[`${sid}/${from}`]; delete f[`${sid}/${from}`]; this.ui.folders = f; this.changed(); }
+  toggleFolder(sid, name) { const k = `${sid}/${name}`; this.ui.folders = { ...this.ui.folders, [k]: !this.ui.folders?.[k] }; this.changed(); }
+  folderMenu(name) {
+    const sid = this.spaceId, mine = () => this.inSpace(sid).filter((t) => t.pinned && t.folder === name);
+    this.pop(Menu.buildFromTemplate([{ label: 'Rename Folder…', click: () => this.emit('folder', { folder: name }) }, { label: 'Open All', click: () => mine().forEach((t) => this.ensure(t)) }, { type: 'separator' }, { label: 'Remove Folder, Keep Tabs', click: () => this.renameFolder(sid, name, '') }]));
+  }
+
+  /** Adds spaces and tabs from another browser. A space keeps the key it came from, so a second import adds only what is new. */
+  importSpaces(list, { pinned = true, open = true } = {}) {
+    let tabs = 0, spaces = 0, skipped = 0;
+    for (const x of list) {
+      const want = x.tabs.filter((t) => (t.pinned ? pinned : open)); let s = this.spaces.find((y) => y.from === x.key);
+      if (!want.length && !(s === undefined && x.key.startsWith('arc:'))) continue;
+      if (!s) { s = { id: id('space_'), name: x.name, color: DOT[this.spaces.length % DOT.length], own: !!x.part, ...(x.part ? { part: x.part } : {}), from: x.key, active: null }; this.spaces.push(s); spaces++; }
+      const have = new Set(this.inSpace(s.id).flatMap((t) => [t.url, t.home]).filter(Boolean));
+      for (const t of want) {
+        if (have.has(t.url)) { skipped++; continue; } have.add(t.url); tabs++;
+        const n = { id: id('tab_'), spaceId: s.id, url: t.url, title: t.title, favicon: null, pinned: t.pinned, home: t.pinned ? t.url : null, folder: t.pinned ? t.folder : '', owner: null, last: Date.now(), view: null }; this.tabs.set(n.id, n);
+      }
+    }
+    this.changed(); return { tabs, spaces, skipped };
+  }
+  importHistory(list) {
+    const have = new Map(this.history.map((h) => [h.url, h])); let added = 0;
+    for (const h of list) { const old = have.get(h.url); if (old) { old.n = Math.max(old.n, h.n); old.t = Math.max(old.t ?? 0, h.t); old.title ||= h.title; } else { const n = { url: h.url, title: h.title, n: h.n, t: h.t }; have.set(h.url, n); added++; } }
+    this.history = [...have.values()].sort((a, b) => (b.t ?? 0) - (a.t ?? 0)).slice(0, MAX_HISTORY); this.historyDirty = true; this.changed(); return { added, skipped: list.length - added };
   }
   go(url, tid = this.space.active) {
     const t = this.tabs.get(tid);
@@ -259,6 +290,7 @@ export class Browser extends EventEmitter {
       { label: t.pinned ? 'Unpin' : 'Pin', click: () => this.move(tid, { pinned: !t.pinned }) },
       ...(t.pinned ? [{ label: 'Set Current Page as Pinned Page', enabled: t.url !== t.home, click: () => { t.home = t.url; this.changed(); } }] : []),
       s ? { label: 'Leave Split View', click: () => this.unsplit(tid) } : { label: 'Open in Split View', enabled: !!a && a.id !== tid, click: () => this.split(a.id, tid) },
+      { label: 'Move to Folder', submenu: [{ label: 'New Folder…', click: () => this.emit('folder', { tab: tid }) }, ...(t.folder ? [{ label: 'No Folder', click: () => this.setFolder(tid, '') }] : []), ...this.folders(t.spaceId).filter((f) => f !== t.folder).map((f) => ({ label: f, click: () => this.setFolder(tid, f) }))] },
       { label: 'Duplicate', click: () => this.create({ url: t.url, after: tid }) },
       { label: 'Copy Address', click: () => clipboard.writeText(t.url) },
       { label: t.muted ? 'Unmute' : 'Mute', enabled: !!t.view, click: () => { t.muted = !t.muted; t.view?.webContents.setAudioMuted(t.muted); this.changed(); } },

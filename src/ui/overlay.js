@@ -5,14 +5,14 @@ function Bar({ s }) {
   const o = s.overlay, [q, setQ] = useState(o.text ?? ''), [rows, setRows] = useState([]), [i, setI] = useState(0); const ref = useRef(), turn = useRef(0);
   useEffect(() => { ref.current.focus(); ref.current.select(); }, []);
   useEffect(() => { const n = ++turn.current; call('suggest', o.edit && q === o.text ? '' : q).then((r) => { if (n === turn.current) { setRows(r); setI(0); } }); }, [q]);
-  const pick = async (r) => { if (!r) return; quiet('choose', r, o.split && ['tab', 'url', 'search', 'history'].includes(r.kind) ? 'split' : o.edit ? 'edit' : 'new'); };
+  const pick = async (r) => { if (!r) return; quiet('choose', r, o.split && ['tab', 'url', 'search', 'history', 'bookmark'].includes(r.kind) ? 'split' : o.edit ? 'edit' : 'new'); };
   const key = async (e) => {
     if (e.isComposing) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setI((i + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % Math.max(1, rows.length)); }
     if (e.key === 'Escape') quiet('closeOverlay');
     if (e.key === 'Enter') { e.preventDefault(); if (o.edit && q === o.text) return quiet('closeOverlay'); pick(i > 0 || !q.trim() ? rows[i] : (await call('suggest', q))[0]); } // never act on suggestions for older text
   };
-  const icon = { search: 'search', url: 'globe', command: 'command', history: 'history' };
+  const icon = { search: 'search', url: 'globe', command: 'command', history: 'history', bookmark: 'star' };
   return html`<div class="veil" onMouseDown=${() => quiet('closeOverlay')} /><div class="box cb" role="dialog" aria-label="Command bar"><div class="q"><${Icon} n=${o.split ? 'split' : 'search'} s="18" /><input ref=${ref} value=${q} spellcheck=${false} aria-label="Search or enter address" placeholder=${o.split ? 'Open beside this tab' : 'Search, enter an address, or run a command'} onInput=${(e) => setQ(e.target.value)} onKeyDown=${key} /></div>
     ${rows.length ? html`<ul role="listbox">${rows.map((r, n) => html`<li role="option" aria-selected=${n === i} onMouseMove=${() => n !== i && setI(n)} onClick=${() => pick(r)}>${r.kind === 'tab' ? html`<${Fav} t=${r} />` : html`<${Icon} n=${icon[r.kind]} />`}<span class="t">${r.title}</span><span class="s">${r.kind === 'tab' ? host(r.url) : r.sub ?? ''}</span>${r.kind === 'tab' ? html`<span class="k">Switch to Tab</span>` : null}</li>`)}</ul>` : null}</div>`;
 }
@@ -40,12 +40,17 @@ function Space({ s }) {
     <div class="sw" role="group" aria-label="Color">${['violet', 'blue', 'teal', 'green', 'amber', 'rose', 'slate'].map((c) => html`<button type="button" data-color=${c} aria-label=${c} aria-pressed=${c === color} onClick=${() => setColor(c)} />`)}</div>
     ${old ? null : html`<label class="rem"><input type="checkbox" checked=${own} onChange=${(e) => setOwn(e.target.checked)} />Keep logins separate from other spaces</label>`}<div class="acts"><button type="button" class="btn" onClick=${() => quiet('closeOverlay')}>Cancel</button><button class="btn main" disabled=${!name.trim()}>${old ? 'Save' : 'Create'}</button></div></form>`;
 }
+function Folder({ s }) {
+  const o = s.overlay, [name, setName] = useState(o.folder ?? ''); const ref = useRef(); useEffect(() => { ref.current.focus(); ref.current.select(); }, []);
+  return html`<div class="veil" onMouseDown=${() => quiet('closeOverlay')} /><form class="box ask" role="dialog" onSubmit=${(e) => { e.preventDefault(); if (name.trim()) quiet('saveFolder', { tab: o.tab, folder: o.folder, name }); }} onKeyDown=${(e) => e.key === 'Escape' && quiet('closeOverlay')}><h1>${o.folder ? 'Rename Folder' : 'New Folder'}</h1><label class="f">Name<input class="field" ref=${ref} value=${name} maxlength="80" onInput=${(e) => setName(e.target.value)} /></label><div class="acts"><button type="button" class="btn" onClick=${() => quiet('closeOverlay')}>Cancel</button><button class="btn main" disabled=${!name.trim()}>${o.folder ? 'Rename' : 'Create'}</button></div></form>`;
+}
 function App() {
   const [s, setS] = useState(null); useEffect(() => { const off = window.portico.on('state', setS); call('state').then(setS); return off; }, []);
   useEffect(() => { if (s) document.body.dataset.color = s.spaces.find((x) => x.id === s.spaceId).color; });
   if (!s) return null; const p = s.prompts[0], o = s.overlay;
   if (p) return html`<div class="veil hard" /><${Ask} key=${p.id} p=${p} />`;
   if (o.mode === 'command') return html`<${Bar} key=${o.n} s=${s} />`;
+  if (o.mode === 'folder') return html`<${Folder} key=${o.n} s=${s} />`;
   if (o.mode === 'space') return html`<${Space} key=${o.n} s=${s} />`;
   if (o.mode === 'unlock') return html`<div class="veil hard" /><${Unlock} key=${o.n} title="Unlock the vault" text="Your passwords and cards are locked." cancel=${{ go: () => quiet('closeOverlay'), after: () => quiet('closeOverlay') }} />`;
   return null;
