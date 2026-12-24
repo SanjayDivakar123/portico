@@ -4,8 +4,6 @@ An agent-first browser for the Mac. Your own AI agents can use it, on this Mac o
 
 Completely free and open source, under the [MIT License](LICENSE).
 
-**"Portico" is a placeholder name.** The name, icon and bundle id (`app.portico.placeholder`) should be chosen before anyone else gets a copy.
-
 **Early version.** Expect rough edges. Nobody outside the project has reviewed its security yet, so think twice before keeping important passwords or real cards in it.
 
 ## Install
