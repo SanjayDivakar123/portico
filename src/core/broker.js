@@ -4,6 +4,8 @@ import { id, sha256, webOrigin, AgentError, originIsSecure } from './util.js';
 const WAIT = 45_000, PROMPT_TTL = 180_000, APPROVAL_TTL = 120_000, DENY_COOLDOWN = 20_000;
 const KIND = { login: 'passwords', card: 'cards' };
 const NOUN = { login: 'passwords', card: 'cards' };
+// Who is asking: the agent, or one of its tasks when it works on several.
+const who = (a) => (a.taskId ? `${a.id}#${a.taskId}` : a.id), asker = (a) => ({ agentId: a.id, agentName: a.name, ...(a.taskId ? { taskId: a.taskId, taskText: a.taskText } : {}) });
 const min = (a, b) => (['off', 'ask', 'allow'].indexOf(a) <= ['off', 'ask', 'allow'].indexOf(b) ? a : b);
 
 /**
@@ -21,7 +23,8 @@ export class Broker extends EventEmitter {
   // ---- prompts
   prompts() { return [...this.#prompts.values()].filter((p) => p.state === 'open').map(({ waiters, timer, key, items, ...p }) => (items ? { ...p, items: items.map(({ password, tag, ...i }) => i) } : p)); }
   #close(p) { clearTimeout(p.timer); this.#prompts.delete(p.key); this.emit('prompts'); }
-  dropAgent(agentId) { for (const p of [...this.#prompts.values()]) if (p.agentId === agentId) { if (p.type === 'save') this.#decideSave(p, false); else { p.state = 'denied'; this.#wake(p); this.#close(p); } } }
+  dropTask(taskId) { this.dropAgent(null, taskId); }
+  dropAgent(agentId, taskId = null) { for (const p of [...this.#prompts.values()]) if (taskId ? p.taskId === taskId : p.agentId === agentId) { if (p.type === 'save') this.#decideSave(p, false); else { p.state = 'denied'; this.#wake(p); this.#close(p); } } }
   #wake(p) { for (const w of p.waiters.splice(0)) w(); }
 
   /** Called from the browser UI only. */
@@ -45,7 +48,7 @@ export class Broker extends EventEmitter {
     if (last && Date.now() - last < DENY_COOLDOWN) throw new AgentError('denied', 'The user said no to this. Do not ask again unless they tell you to.');
     let p = this.#prompts.get(key);
     if (!p) {
-      if ([...this.#prompts.values()].some((x) => x.agentId === info.agentId && x.state === 'open')) throw new AgentError('busy', 'Another request from you is already waiting for the user.');
+      if ([...this.#prompts.values()].some((x) => x.agentId === info.agentId && x.taskId === info.taskId && x.state === 'open')) throw new AgentError('busy', 'Another request from you is already waiting for the user.');
       p = { id: id('ask_'), key, state: 'open', created: Date.now(), waiters: [], ...info };
       p.timer = setTimeout(() => { p.state = 'denied'; this.#wake(p); this.#close(p); }, PROMPT_TTL); p.timer.unref?.();
       this.#prompts.set(key, p);
@@ -81,7 +84,7 @@ export class Broker extends EventEmitter {
     if (!this.vault.unlocked) {
       // The hint is not trusted for access. It only avoids unlock prompts from agents without access.
       if ((this.registry.get(agent.id).hint?.[KIND[kind]] ?? 'off') === 'off') throw this.#off(agent, kind, action);
-      await this.#ask(`${agent.id}|unlock`, { type: 'unlock', agentId: agent.id, agentName: agent.name, kind }, signal);
+      await this.#ask(`${who(agent)}|unlock`, { type: 'unlock', ...asker(agent), kind }, signal);
       if (!this.vault.unlocked) throw new AgentError('locked', 'The vault is locked.');
     }
     const level = this.level(agent, kind, action);
@@ -120,7 +123,7 @@ export class Broker extends EventEmitter {
     if (level === 'ask' || newSite) {
       let r;
       try {
-        r = await this.#ask(`${agent.id}|fill|${itemId}|${target.tabId}|${origin}`, { type: 'fill', agentId: agent.id, agentName: agent.name, kind, item: item.title ?? item.label,
+        r = await this.#ask(`${who(agent)}|fill|${itemId}|${target.tabId}|${origin}`, { type: 'fill', ...asker(agent), kind, item: item.title ?? item.label,
           detail: kind === 'login' ? item.username : `ending in ${item.number.slice(-4)}`, site: origin, newSite, canRemember: newSite && level === 'allow' }, signal);
       } catch (e) { if (e.code === 'denied') log('denied by user'); throw e; }
       // Everything may have changed while the prompt was open.
@@ -149,7 +152,7 @@ export class Broker extends EventEmitter {
     const log = (outcome) => this.audit.add({ agent: agent.name, agentId: agent.id, action: 'reveal', kind, item: item.title ?? item.label, itemId, field, site: item.origin, outcome });
     if (level === 'ask') {
       try {
-        await this.#ask(`${agent.id}|reveal|${itemId}|${field}`, { type: 'reveal', agentId: agent.id, agentName: agent.name, kind, item: item.title ?? item.label, field,
+        await this.#ask(`${who(agent)}|reveal|${itemId}|${field}`, { type: 'reveal', ...asker(agent), kind, item: item.title ?? item.label, field,
           detail: kind === 'login' ? item.username : `ending in ${item.number.slice(-4)}`, site: item.origin }, signal);
       } catch (e) { if (e.code === 'denied') log('denied by user'); throw e; }
       if (!this.vault.unlocked) throw new AgentError('locked', 'The vault was locked.');
@@ -186,7 +189,7 @@ export class Broker extends EventEmitter {
     const off = () => { log('blocked: turned off'); return new AgentError('not_allowed', `The user has not allowed you to save passwords. ${this.#where(agent)}`); };
     if (!this.vault.unlocked) {
       if ((this.registry.get(agent.id).hint?.save ?? 'off') === 'off') throw off();
-      await this.#ask(`${agent.id}|unlock`, { type: 'unlock', agentId: agent.id, agentName: agent.name, kind: 'save' }, signal);
+      await this.#ask(`${who(agent)}|unlock`, { type: 'unlock', ...asker(agent), kind: 'save' }, signal);
       if (!this.vault.unlocked) throw new AgentError('locked', 'The vault is locked. Ask the user to unlock it.');
     }
     const level = this.saveLevel(agent); if (level === 'off') throw off();
@@ -199,8 +202,8 @@ export class Broker extends EventEmitter {
       if (level === 'allow' && !this.#existing(i)) { if (recent.length >= 200) throw new AgentError('slow_down', 'You have saved many logins in the last hour. Wait before saving more.'); recent.push(now); this.#rate.set(agent.id, recent); out.set(i.tag, this.#store(agent, i)); } else ask.push(i);
     }
     if (ask.length) {
-      const key = `${agent.id}|save`; let p = this.#prompts.get(key);
-      if (!p) { p = { id: id('ask_'), key, type: 'save', state: 'open', created: now, waiters: [], agentId: agent.id, agentName: agent.name, items: [], n: 0 }; p.timer = setTimeout(() => this.#decideSave(p, false), PROMPT_TTL); p.timer.unref?.(); this.#prompts.set(key, p); }
+      const key = `${who(agent)}|save`; let p = this.#prompts.get(key);
+      if (!p) { p = { id: id('ask_'), key, type: 'save', state: 'open', created: now, waiters: [], ...asker(agent), items: [], n: 0 }; p.timer = setTimeout(() => this.#decideSave(p, false), PROMPT_TTL); p.timer.unref?.(); this.#prompts.set(key, p); }
       // Calls that come in while the list is open join it, so the person reviews them together.
       for (const i of ask) if (!p.items.some((x) => x.tag === i.tag)) { if (p.items.length >= 200) throw new AgentError('busy', 'Too many logins are waiting for the user.'); p.items.push({ ...i, n: ++p.n, change: !!this.#existing(i) }); }
       this.emit('prompts');

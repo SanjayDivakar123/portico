@@ -1,4 +1,10 @@
 {
+ "0.5.0": [
+  "One agent can work on several tasks at the same time. Choose how many under Agents (1 to 10, 3 at first); the rest wait their turn.",
+  "Each task has its own tabs, progress and Stop button. Stopping or finishing one leaves the others alone.",
+  "Questions from an agent say which task they belong to and wait in line.",
+  "If the agent runs on another computer, update its connector there. You do not have to pair again: see Agents."
+ ],
  "0.4.0": [
   "Agents can save logins you give them. Turn it on per agent under Agents: Save new passwords (Off, Ask every time, Allow). It is off at first.",
   "Several logins are reviewed in one list. Passwords stay hidden until you press Show, and you can leave some out.",

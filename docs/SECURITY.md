@@ -43,6 +43,10 @@ A random key encrypts the contents (AES-256-GCM). The passphrase wraps that key 
 
 A tab's owner is what gives an agent access to it, and what the tag in the sidebar shows. Both end together: when the task the tab was opened in finishes, fails or is stopped, or after five minutes without a call outside a task. Not while a call is running or a question is waiting for the person.
 
+## Several tasks at once
+
+The connector tells the browser which task each call is for. The main process checks that the task belongs to that agent and is running, and refuses the call otherwise. A task can only use tabs it opened or that were shared with it, even when the agent may use all tabs, for as long as the other task runs. Approvals are bound to the task that asked. This keeps tasks from getting in each other's way; it is not a wall against a hostile agent, because all its tasks share one token.
+
 ## Agents saving passwords
 
 - `save_login` has its own permission, stored in the encrypted vault like the others and checked in the main process. It gives no right to list, fill or read logins. There is no tool to delete one, and none to approve, unlock or change a permission.

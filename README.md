@@ -37,7 +37,13 @@ The command then prints two lines for that computer:
 | Let Claude Code use the browser | `claude mcp add --scope user portico -- node "<path>/portico-agent.mjs" mcp` |
 | Have an agent do tasks you send from the browser | `node "<path>/portico-agent.mjs" listen --agent claude` |
 
-The second one must stay running. It starts Claude Code for each task, with the browser tools and nothing else (no shell, no files).
+The second one must stay running. It can do several tasks at once, each in its own process: set how many under Agents. It starts Claude Code for each task, with the browser tools and nothing else (no shell, no files).
+
+**Updating the connector:** after a browser update, run `node portico-agent.mjs update` on the agent's computer and start `listen` again. No new pairing. On this Mac the browser updates the file itself, so only restart `listen`. Connectors from before 0.5.0 have no `update` command; replace the file once, in its folder:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/SanjayDivakar123/portico/main/connector/portico-agent.mjs -o portico-agent.mjs
+```
 
 **OpenClaw or another MCP app:** add a stdio server with command `node` and arguments `<path>/portico-agent.mjs`, `mcp`.
 

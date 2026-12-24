@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0
+
+- Added: an agent can work on several tasks at once, 1 to 10, 3 by default. Each task runs in its own process with its own tabs, approvals, progress and Stop.
+- Added: `portico-agent.mjs update` fetches the browser's own copy of the connector over the paired connection.
+- Two tasks cannot type into the same tab at once; the second one is told to wait or open its own.
+- A task whose connector was restarted is marked as failed instead of staying "Working" forever.
+- Connectors from before 0.5.0 still work, one task at a time.
+
 ## 0.4.0
 
 - Fix: one failed write to the profile folder could freeze the whole browser behind an error dialog. It now tries again, tells you in the sidebar if tabs cannot be saved, and keeps running.

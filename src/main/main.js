@@ -118,7 +118,7 @@ const start = async () => {
   // ---- events
   browser.on('change', push);
   for (const [e, name] of [[vault, 'change'], [registry, 'change'], [tasks, 'change'], [server, 'change'], [bookmarks, 'change']]) e.on(name, push);
-  activity.on('change', () => strips());
+  activity.on('change', () => strips()); tasks.on('change', () => activity.prune((t) => tasks.get(t)?.status === 'running'));
   audit.on('add', () => shellView.webContents.send('audit'));
   broker.on('prompts', () => { attention(); showOverlay(); });
   activity.on('stopped', (agentId) => {
@@ -320,7 +320,10 @@ const api = {
     const t = attach && browser.active; const task = tasks.create(a, text, t ? { id: t.id, title: t.title, url: t.url } : null);
     if (registry.get(a).paused) activity.resume(a); return task.id;
   },
-  stopTask: (tid) => { const t = tasks.get(tid); if (t?.status === 'running') activity.stop(t.agentId); else if (t) tasks.stop((x) => x.id === tid); }, removeTask: (t) => tasks.remove(t),
+  stopTask: (tid) => {
+    const t = tasks.get(tid); if (!t) return; if (t.status === 'running' && !t.listener) return activity.stop(t.agentId); // an older connector cannot stop one task only
+    for (const x of browser.tabs.values()) if (x.task === tid) x.view?.webContents.stop(); activity.stopTask(tid); broker.dropTask(tid); tasks.stop((x) => x.id === tid);
+  }, parallel: (a, n) => registry.update(a, { parallel: +n }), removeTask: (t) => tasks.remove(t),
   // approvals
   answer: (pid, yes, opts) => {
     const i = pagePrompts.findIndex((p) => p.id === pid);

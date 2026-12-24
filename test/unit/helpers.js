@@ -30,9 +30,9 @@ export async function world({ wait = 300, now, ttl } = {}) {
 export function fakeDriver() {
   const tabs = new Map([['user1', { id: 'user1', owner: null, title: 'Private', url: 'https://private.example/', space: 'Home' }]]);
   const d = { text: 'hello', filled: null, tab: (i) => tabs.get(i) ?? null, tabs: () => [...tabs.values()],
-    open: async (url, a) => { const t = { id: `t${tabs.size}`, owner: a.id, title: 'T', url, space: 'Home' }; tabs.set(t.id, t); return t; },
+    open: async (url, a) => { const t = { id: `t${tabs.size}`, owner: a.id, task: a.taskId ?? null, title: 'T', url, space: 'Home' }; tabs.set(t.id, t); return t; },
     close: (i) => tabs.delete(i), activate() {}, navigate: async (i, { url }) => { tabs.get(i).url = url; return tabs.get(i); },
-    origin: (i) => new URL(tabs.get(i).url).origin, read: async (i) => ({ title: 'T', url: tabs.get(i).url, text: d.text }),
+    origin: (i) => new URL(tabs.get(i).url).origin, read: async (i) => ({ title: 'T', url: tabs.get(i).url, text: d.text }), type: async (i, r, { text }) => { d.typed = [...(d.typed ?? []), [i, text]]; await new Promise((ok) => setTimeout(ok, 50)); return 'Typed.'; },
     fill: async (i, k, o, data) => { d.filled = data; return ['username', 'password']; },
     waitFor: (i, t, ms) => new Promise((r) => setTimeout(() => r('ok'), ms)) };
   return d;

@@ -66,7 +66,7 @@ function App() {
   const [s, setS] = useState(null); useEffect(() => { const off = window.portico.on('state', setS); call('state').then(setS); return off; }, []);
   useEffect(() => { if (s) document.body.dataset.color = s.spaces.find((x) => x.id === s.spaceId).color; });
   if (!s) return null; const p = s.prompts[0], o = s.overlay;
-  if (p) return html`<div class="veil hard" /><${p.type === 'save' ? Review : Ask} key=${p.id} p=${p} s=${s} />`;
+  if (p) return html`<div class="veil hard" />${s.prompts.length > 1 || p.taskText ? html`<div class="from">${p.taskText ? html`<span>Task: ${p.taskText}</span>` : null}${s.prompts.length > 1 ? html`<b>1 of ${s.prompts.length}</b>` : null}</div>` : null}<${p.type === 'save' ? Review : Ask} key=${p.id} p=${p} s=${s} />`;
   if (o.mode === 'command') return html`<${Bar} key=${o.n} s=${s} />`;
   if (o.mode === 'folder') return html`<${Folder} key=${o.n} s=${s} />`;
   if (o.mode === 'space') return html`<${Space} key=${o.n} s=${s} />`;

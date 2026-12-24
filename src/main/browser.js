@@ -67,8 +67,8 @@ export class Browser extends EventEmitter {
     if (!this.sessions.has(ses)) { this.sessions.add(ses); this.emit('session', ses); }
     return ses;
   }
-  create({ url, spaceId = this.spaceId, owner = null, background = false, pinned = false, after = null }) {
-    const t = { id: id('tab_'), spaceId, url, title: '', favicon: null, pinned, home: pinned ? url : null, owner, last: Date.now(), view: null }; this.emit('created', t);
+  create({ url, spaceId = this.spaceId, owner = null, task = null, background = false, pinned = false, after = null }) {
+    const t = { id: id('tab_'), spaceId, url, title: '', favicon: null, pinned, home: pinned ? url : null, owner, ...(task ? { task } : {}), last: Date.now(), view: null }; this.emit('created', t);
     const list = [...this.tabs.entries()];
     const at = after ? list.findIndex(([k]) => k === after) + 1 : list.findIndex(([, x]) => x.spaceId === spaceId && !x.pinned);
     list.splice(at < 0 ? list.length : at, 0, [t.id, t]);
@@ -129,7 +129,7 @@ export class Browser extends EventEmitter {
       return { action: 'allow', createWindow: (options) => {
         const view = new WebContentsView({ ...options, webPreferences: { ...options.webPreferences, ...this.webPreferences(this.spaces.find((s) => s.id === t.spaceId)) } });
         const back = disposition === 'background-tab' || this.space.active !== t.id;
-        const n = this.create({ url: webOrigin(url) ? url : t.url, spaceId: t.spaceId, owner: t.owner, background: true, after: t.pinned ? null : t.id });
+        const n = this.create({ url: webOrigin(url) ? url : t.url, spaceId: t.spaceId, owner: t.owner, task: t.task ?? null, background: true, after: t.pinned ? null : t.id });
         this.ensure(n, { webContents: view }); this.emit('opened', n, t);
         if (back) this.changed(); else this.activate(n.id);
         return view.webContents;
@@ -338,7 +338,7 @@ export class Driver {
       try { frame.send('page-op', { id: opId, op, args }); } catch { end(new AgentError('page', 'That part of the page is gone. Read the page again.')); }
     });
   }
-  info(t) { return { id: t.id, owner: t.owner, title: t.title, url: t.url, pinned: t.pinned, space: this.b.spaces.find((s) => s.id === t.spaceId)?.name, active: this.b.space.active === t.id }; }
+  info(t) { return { id: t.id, owner: t.owner, task: t.task ?? null, title: t.title, url: t.url, pinned: t.pinned, space: this.b.spaces.find((s) => s.id === t.spaceId)?.name, active: this.b.space.active === t.id }; }
   tab(tid) { const t = this.b.tabs.get(tid); return t ? this.info(t) : null; }
   tabs() { return [...this.b.tabs.values()].map((t) => this.info(t)); }
   /** Keeps a background page drawing for a while so it can be clicked and captured without showing it. */
@@ -364,7 +364,7 @@ export class Driver {
     return t;
   }
   async open(url, agent, signal, onTab) {
-    const t = this.b.create({ url, owner: agent.id, background: !!this.b.active || this.b.ui.view !== 'page' });
+    const t = this.b.create({ url, owner: agent.id, task: agent.taskId ?? null, background: !!this.b.active || this.b.ui.view !== 'page' });
     onTab(t.id); this.live(t.id);
     return this.info(await this.settle(t.id, signal));
   }

@@ -39,6 +39,6 @@ export async function agent(a, name = 'Claude') {
   let c = await connect(); const id = (await a.ui('state')).agents.find((x) => x.name === name).id;
   const call = async (tool, args = {}) => { const r = await c.callTool({ name: tool, arguments: args }, undefined, { timeout: 90_000 }); return { err: !!r.isError, text: r.content[0].text ?? '', image: r.content[0].data }; };
   const good = async (...x) => { const r = await call(...x); if (r.err) throw new Error(r.text); return r.text; };
-  return { id, call, good, reconnect: async () => { await c.close(); c = await connect(); }, close: async () => { await c.close().catch(() => {}); fs.rmSync(dir, { recursive: true, force: true }); } };
+  return { id, dir, call, good, reconnect: async () => { await c.close(); c = await connect(); }, close: async () => { await c.close().catch(() => {}); fs.rmSync(dir, { recursive: true, force: true }); } };
 }
 export const refFor = (page, label) => { const m = new RegExp(`\\[(e\\d+)\\] [\\w ]+ "${label}`).exec(page); if (!m) throw new Error(`no ${label} in\n${page}`); return m[1]; };
