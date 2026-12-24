@@ -10,11 +10,11 @@ Completely free and open source, under the [MIT License](LICENSE).
 
 1. Download the zip from [Releases](https://github.com/SanjayDivakar123/portico/releases) (Apple chip, macOS 13 or newer) and unzip it.
 2. Drag Portico to Applications.
-3. It is **not notarized by Apple**, so macOS blocks the first start. Open System Settings, Privacy & Security, scroll down and press **Open Anyway**.
+3. Open it. Releases are signed with a Developer ID and notarized by Apple.
 
-After that it updates itself: Settings, **Updates**. It checks every few hours, downloads in the background and restarts only when you say so. You can turn that off. Each update is signed with the project's own key, and the app refuses one that is altered or older. If a new version does not start, the old one is put back.
+After that it updates itself: Settings, **Updates**. It checks every few hours, downloads in the background and restarts only when you say so. You can turn that off. Each update is signed with the project's own key and by Apple Developer ID, and the app refuses one that is altered or older. If a new version does not start, the old one is put back.
 
-Upgrading keeps your spaces, tabs, vault, agents and tasks. macOS may ask again for permissions such as the camera or local network, because the app has no Apple signature.
+Upgrading keeps your spaces, tabs, vault, agents and tasks.
 
 ## Coming from another browser
 
@@ -77,7 +77,7 @@ npm ci
 npm start                 # add -- --profile-dir=/tmp/x for a throwaway profile
 npm test                  # vault, permissions, pairing, server
 npm run e2e               # the real app with a real MCP client (opens a window); more in test/e2e
-npm run package           # dist/Portico.app, ad-hoc signed
+npm run package           # dist/Portico.app. Signed and notarized only if the variables in scripts/package.mjs are set
 ```
 
 Design: [docs/DECISIONS.md](docs/DECISIONS.md) · [docs/SECURITY.md](docs/SECURITY.md) · [docs/RELAY.md](docs/RELAY.md)

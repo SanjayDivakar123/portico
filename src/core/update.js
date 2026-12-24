@@ -21,11 +21,11 @@ export function openFeed(box, { keys, bundleId, arch, system }) {
 }
 
 /** The app must be the exact one that was signed for: right id, right version, intact, and the signed code hash. */
-export async function checkApp(app, m) {
+export async function checkApp(app, m, team = null) {
   const plist = path.join(app, 'Contents/Info.plist'), read = async (k) => (await exec('/usr/bin/plutil', ['-extract', k, 'raw', '-o', '-', plist])).stdout.trim();
   if (!fs.lstatSync(app).isDirectory()) throw new Refused('The update is not an app.');
   if (await read('CFBundleIdentifier') !== m.id || await read('CFBundleShortVersionString') !== m.version) throw new Refused('The update is a different app or version.');
-  try { await exec('/usr/bin/codesign', ['--verify', '--deep', '--strict', app]); } catch { throw new Refused('The update is damaged.'); }
+  try { await exec('/usr/bin/codesign', ['--verify', '--deep', '--strict', ...(team ? ['-R', `=anchor apple generic and certificate leaf[subject.OU] = "${team}"`] : []), app]); } catch { throw new Refused(team ? 'The update is damaged or not signed by the maker of Portico.' : 'The update is damaged.'); }
   const { stderr } = await exec('/usr/bin/codesign', ['-dvvv', app]); if (/^CDHash=([0-9a-f]{40})$/m.exec(stderr)?.[1] !== m.cdhash) throw new Refused('The update is not the one that was signed.');
 }
 
@@ -77,8 +77,8 @@ swap && result rolledback; rm -rf "$next" "$dir/ready.json"; start "$@"; exit 1
 /** Finds, checks, downloads and installs updates. Nothing is installed, and the app never restarts, until the person asks. */
 export class Updater extends EventEmitter {
   #busy = null; #box = null; #m = null;
-  constructor({ dir, current, bundleId, arch, app, home, feed, keys, fetch, auto = () => true, opener = '/usr/bin/open', free = (d) => { const s = fs.statfsSync(d); return s.bavail * s.bsize; }, retry = 1500, stall = 30_000, patience = 120, system = null, disabled = null }) {
-    super(); Object.assign(this, { dir, current, bundleId, arch, app, home, feed, keys, fetch, auto, opener, free, retry, stall, patience, system, disabled });
+  constructor({ dir, current, bundleId, arch, app, home, feed, keys, fetch, auto = () => true, opener = '/usr/bin/open', free = (d) => { const s = fs.statfsSync(d); return s.bavail * s.bsize; }, retry = 1500, stall = 30_000, patience = 120, system = null, team = null, disabled = null }) {
+    super(); Object.assign(this, { dir, current, bundleId, arch, app, home, feed, keys, fetch, auto, opener, free, retry, stall, patience, system, team, disabled });
     const s = readJson(path.join(dir, 'state.json'), {});
     this.s = { status: 'idle', checked: s.checked ?? null, progress: 0, error: null, note: null, found: null }; this.bad = s.bad ?? null; this.place = null; // bad: a version that failed to start here
   }
@@ -100,7 +100,7 @@ export class Updater extends EventEmitter {
     const box = readJson(path.join(this.dir, 'ready.json'), null); if (!box || r?.status === 'rolledback') return this.#clean();
     // This is the first start after an update. The installer still holds the old app, so leave its files alone for now.
     if (JSON.parse(box.signed ?? '{}').version === this.current) { this.#set({ note: `Portico was updated to ${this.current}.` }); setTimeout(() => this.#clean(), 10 * 60_000).unref?.(); return; }
-    try { const m = this.#open(box); if (!newer(m.version, this.current)) throw new Refused('old'); await checkApp(this.next, m); this.#box = box; this.#m = m; this.#set({ status: 'ready', found: this.#show(m) }); } catch { this.#clean(); }
+    try { const m = this.#open(box); if (!newer(m.version, this.current)) throw new Refused('old'); await checkApp(this.next, m, this.team); this.#box = box; this.#m = m; this.#set({ status: 'ready', found: this.#show(m) }); } catch { this.#clean(); }
   }
   /** Tells the installer that this version works. Call when the window is up. */
   started() { if (this.disabled) return; try { fs.writeFileSync(path.join(this.dir, `started-${this.current}`), '', { mode: 0o600 }); } catch {} }
@@ -152,7 +152,7 @@ export class Updater extends EventEmitter {
     const box = path.dirname(this.next); fs.mkdirSync(box, { recursive: true, mode: 0o700 });
     try {
       await exec('/usr/bin/ditto', ['-x', '-k', part, box]); if (fs.readdirSync(box).join() !== 'Portico.app') throw new Refused('The update has unexpected files in it.');
-      await checkApp(this.next, m);
+      await checkApp(this.next, m, this.team);
       await exec('/usr/bin/xattr', ['-dr', 'com.apple.quarantine', this.next]).catch(() => {}); // our own signature was checked, which is stronger than the download flag
     } catch (e) { this.#clean(); fs.rmSync(part, { force: true }); throw e; }
     fs.rmSync(part, { force: true }); writeJson(path.join(this.dir, 'ready.json'), this.#box); this.#set({ status: 'ready', progress: 100 });
@@ -176,9 +176,9 @@ export class Updater extends EventEmitter {
     if (placeProblem(this.app, this.home)) throw new Error('Portico cannot be updated where it is now.');
     this.#set({ status: 'installing', error: null, note: null });
     try {
-      await checkApp(this.next, this.#open(this.#box)); let next = this.next;
+      await checkApp(this.next, this.#open(this.#box), this.team); let next = this.next;
       if (fs.statSync(path.dirname(this.app)).dev !== fs.statSync(this.dir).dev) { // another disk: only a copy beside the app can be swapped in one step
-        next = path.join(path.dirname(this.app), '.Portico-update.app'); fs.rmSync(next, { recursive: true, force: true }); await exec('/usr/bin/ditto', [this.next, next]); await checkApp(next, this.#m);
+        next = path.join(path.dirname(this.app), '.Portico-update.app'); fs.rmSync(next, { recursive: true, force: true }); await exec('/usr/bin/ditto', [this.next, next]); await checkApp(next, this.#m, this.team);
       }
       const log = fs.openSync(path.join(this.dir, 'install.log'), 'a', 0o600);
       spawn('/bin/sh', ['-c', HELPER, 'portico-update', String(pid), this.app, next, this.dir, this.#m.version, this.opener, String(this.patience), ...args], { detached: true, stdio: ['ignore', log, log], cwd: '/', env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME: this.home } }).unref();

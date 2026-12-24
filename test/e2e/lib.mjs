@@ -12,7 +12,7 @@ export const finish = () => { console.log(`${n - fails}/${n} passed`); process.e
 export const tmpdir = (name) => fs.mkdtempSync(path.join(os.tmpdir(), `portico-${name}-`));
 
 export async function launch(profile, { args = [], env = {}, root = ROOT } = {}) {
-  const app = await _electron.launch({ executablePath: electronPath, args: [root, `--profile-dir=${profile}`, ...(args.some((x) => x.startsWith('--import-home')) ? [] : ['--import-home=/var/empty']), ...args], env: { ...process.env, ...env } });
+  const app = await _electron.launch({ executablePath: process.env.PORTICO_ELECTRON || electronPath, args: [root, `--profile-dir=${profile}`, ...(args.some((x) => x.startsWith('--import-home')) ? [] : ['--import-home=/var/empty']), ...args], env: { ...process.env, ...env } });
   app.process().stderr.on('data', (d) => { const s = String(d); if (/Error|Unhandled/i.test(s) && !/DevTools|gpu|ssl|task_policy|rendezvous/i.test(s)) console.log('  [app]', s.trim().slice(0, 500)); });
   await until(() => app.evaluate(({ webContents }) => webContents.getAllWebContents().filter((w) => w.getURL().startsWith('portico-ui') && !w.isLoading()).length === 3), 'ui', 15000);
   await sleep(500);

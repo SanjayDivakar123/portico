@@ -32,11 +32,12 @@ A random key encrypts the contents (AES-256-GCM). The passphrase wraps that key 
 ## Updates
 
 - The update list is signed with an Ed25519 key. The public half is in the app, the private half is not in this repository. The signature is checked before anything in the list is read.
-- The list names the size, SHA-256 and macOS code hash of the new app. After the download, the app checks all three, the bundle id, and that the version is newer. It checks the code hash again right before installing.
+- The list names the size, SHA-256 and macOS code hash of the new app. After the download, the app checks all three, the bundle id, the Apple Developer ID team, and that the version is newer. It checks the code hash again right before installing.
 - An older or equal version is never installed, even if it is signed. Test feeds and test keys only work in a development copy.
 - The swap is one step on disk (`renamex_np`). The old app is kept until the new one has started, and put back if it does not.
-- Whoever holds the private key can ship code to every copy. There is no key rotation yet. Someone who controls the server can hide updates, but not fake them.
-- This does not replace Apple's notarization: Apple has not checked the app.
+- An update needs two signatures from two different keys: the project's own, and Apple Developer ID.
+- Whoever holds both keys can ship code to every copy. There is no key rotation yet. Someone who controls the server can hide updates, but not fake them.
+- Releases are notarized: Apple scanned them for known malware. That is not a security review.
 
 ## Agents and tabs
 

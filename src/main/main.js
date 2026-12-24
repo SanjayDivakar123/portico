@@ -18,7 +18,7 @@ import { Importer, PASSWORD_STEPS } from '../core/importers.js';
 import { Bookmarks } from '../core/bookmarks.js';
 import { Leases } from '../core/leases.js';
 import { Updater } from '../core/update.js';
-import { FEED, KEYS } from '../core/release.js';
+import { FEED, KEYS, BUNDLE_ID, TEAM } from '../core/release.js';
 import CHANGES from '../core/changes.json' with { type: 'json' };
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
@@ -104,7 +104,7 @@ const start = async () => {
 
   // ---- updates. Only a development copy can be pointed at another feed or key.
   const testFeed = !app.isPackaged && app.commandLine.getSwitchValue('update-feed'), testKey = !app.isPackaged && app.commandLine.getSwitchValue('update-key'), testApp = !app.isPackaged && app.commandLine.getSwitchValue('update-app');
-  updater = new Updater({ dir: path.join(dir, 'updates'), current: app.getVersion(), bundleId: 'app.portico.placeholder', arch: process.arch, system: process.getSystemVersion(), app: testApp || path.resolve(process.execPath, '../../..'), home: nodeOs.homedir(),
+  updater = new Updater({ dir: path.join(dir, 'updates'), current: app.getVersion(), bundleId: BUNDLE_ID, team: testFeed ? null : TEAM, arch: process.arch, system: process.getSystemVersion(), app: testApp || path.resolve(process.execPath, '../../..'), home: nodeOs.homedir(),
     feed: testFeed || FEED, keys: testKey ? [`-----BEGIN PUBLIC KEY-----\n${testKey}\n-----END PUBLIC KEY-----`] : KEYS, fetch: (u, o) => net.fetch(u, { ...o, credentials: 'omit' }), auto: () => browser.settings.autoUpdate, disabled: app.isPackaged || testFeed ? null : 'Updates work in the installed app, not in this development copy.' });
   updater.on('change', push); await updater.begin();
 

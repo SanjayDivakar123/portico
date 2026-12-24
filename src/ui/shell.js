@@ -232,7 +232,7 @@ function Updates({ s }) {
 }
 function General({ s }) {
   const [cleared, setCleared] = useState(false); const pick = (k, opts) => html`<select value=${s.settings[k]} onChange=${(e) => quiet('setting', k, e.target.value)}>${opts.map(([v, l]) => html`<option value=${v} selected=${String(v) === String(s.settings[k])}>${l}</option>`)}</select>`;
-  return html`<div><h1>General</h1><p class="lead">Portico ${s.version}. The name is a placeholder.</p>
+  return html`<div><h1>General</h1><p class="lead">Portico ${s.version}. Free and open source, under the MIT license.</p>
     <div class="opt"><div class="l">Search engine</div>${pick('search', s.searches)}</div>
     <div class="opt"><div class="l">Close unused Today tabs<small>Pinned tabs stay.</small></div>${pick('archiveHours', [[12, 'After 12 hours'], [24, 'After 1 day'], [168, 'After 7 days'], [0, 'Never']])}</div>
     <div class="opt"><div class="l">Lock the vault<small>It also locks when the screen locks, unless you choose “Only when I quit”.</small></div>${pick('lockMinutes', [[15, 'After 15 minutes away'], [60, 'After 1 hour away'], [240, 'After 4 hours away'], [0, 'Only when I quit']])}</div>
