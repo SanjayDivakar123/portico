@@ -79,7 +79,8 @@ import UIKit
     private static let unauthorized = HTTPReply.json(401, ["error": "unauthorized"], ["WWW-Authenticate": "Bearer"])
     func admit(_ h: HTTPHead) -> Admission {
         switch (h.path, h.method) {
-        case ("/pair", "POST"), ("/connector", "GET") where h.path == "/pair" || h["x-pair-code"] != nil:
+        case ("/pair", "POST"),
+             ("/connector", "GET") where h["x-pair-code"] != nil:
             return pairAllowed() ? .accept(maxBody: 4096, agentID: nil) : .refuse(.json(429, ["error": "slow_down"]))
         default:
             guard let auth = h["authorization"], auth.hasPrefix("Bearer "), let a = registry.authenticate(String(auth.dropFirst(7)), addr: h.remote) else { return .refuse(Self.unauthorized) }

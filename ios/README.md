@@ -50,7 +50,7 @@ Not covered: a page on the right site that is itself compromised can read what i
 
 ## Build
 
-Xcode 26 or newer and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+Xcode (made with 27.1) and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
 ```sh
 ios/scripts/build.sh                    # for the simulator, into ios/.dd
