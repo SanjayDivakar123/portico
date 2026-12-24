@@ -66,7 +66,7 @@ export class Browser extends EventEmitter {
     return ses;
   }
   create({ url, spaceId = this.spaceId, owner = null, background = false, pinned = false, after = null }) {
-    const t = { id: id('tab_'), spaceId, url, title: '', favicon: null, pinned, home: pinned ? url : null, owner, last: Date.now(), view: null };
+    const t = { id: id('tab_'), spaceId, url, title: '', favicon: null, pinned, home: pinned ? url : null, owner, last: Date.now(), view: null }; this.emit('created', t);
     const list = [...this.tabs.entries()];
     const at = after ? list.findIndex(([k]) => k === after) + 1 : list.findIndex(([, x]) => x.spaceId === spaceId && !x.pinned);
     list.splice(at < 0 ? list.length : at, 0, [t.id, t]);

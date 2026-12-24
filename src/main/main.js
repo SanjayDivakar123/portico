@@ -16,6 +16,7 @@ import { Browser, Driver, SEARCH } from './browser.js';
 import { Peek } from './peek.js';
 import { Importer, PASSWORD_STEPS } from '../core/importers.js';
 import { Bookmarks } from '../core/bookmarks.js';
+import { Leases } from '../core/leases.js';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const UI = 'portico-ui://app/';
@@ -33,7 +34,7 @@ if (profile) app.setPath('userData', path.resolve(profile));
 if (!app.requestSingleInstanceLock()) app.quit();
 protocol.registerSchemesAsPrivileged([{ scheme: 'portico-ui', privileges: { standard: true, secure: true } }]);
 
-let importer, imported = null, bookmarks;
+let importer, imported = null, bookmarks, leases;
 let win, shellView, overlayView, peekView, peek, browser, driver, vault, registry, audit, broker, tasks, activity, server, redactor;
 let overlay = { mode: null }, pagePrompts = [], saveOffer = null, find = null, remoteError = null, connectorPath, quitting = false;
 
@@ -95,6 +96,9 @@ const start = async () => {
   await server.start().catch((e) => { remoteError = `Agents cannot connect: ${e.message}`; });
   if (browser.settings.remote) await setRemote(browser.settings.remote).catch(() => {});
 
+  leases = new Leases({ tabs: () => browser.tabs.values(), tasks, activity, broker, registry, onRelease: () => browser.changed() });
+  browser.on('created', (t) => leases.stamp(t)); leases.sweep();
+
   // ---- events
   browser.on('change', push);
   for (const [e, name] of [[vault, 'change'], [registry, 'change'], [tasks, 'change'], [server, 'change'], [bookmarks, 'change']]) e.on(name, push);
@@ -102,10 +106,10 @@ const start = async () => {
   audit.on('add', () => shellView.webContents.send('audit'));
   broker.on('prompts', () => { attention(); showOverlay(); });
   activity.on('stopped', (agentId) => {
+    for (const t of browser.tabs.values()) if (browser.agentLive.has(t.id) && (!agentId || t.owner === agentId)) t.view?.webContents.stop(); // first: stopping a task also ends its hold on tabs
     for (const a of registry.list()) if (!agentId || a.id === agentId) { broker.dropAgent(a.id); tasks.stop((t) => t.agentId === a.id); }
-    for (const t of browser.tabs.values()) if (browser.agentLive.has(t.id) && (!agentId || t.owner === agentId)) t.view?.webContents.stop();
   });
-  registry.on('revoked', (a) => { tasks.stop((t) => t.agentId === a.id); for (const t of browser.tabs.values()) if (t.owner === a.id) t.owner = null; if (vault.unlocked) tidyGrants(); });
+  registry.on('revoked', (a) => { tasks.stop((t) => t.agentId === a.id); if (vault.unlocked) tidyGrants(); });
   vault.on('change', () => { if (vault.unlocked) syncHints(); });
   browser.on('found', (r) => { if (find) { find.at = r.activeMatchOrdinal; find.of = r.matches; push(); } });
   browser.on('navigated', (t) => { if (saveOffer?.tabId === t.id && Date.now() - saveOffer.t > 60_000) { saveOffer = null; strips(); } if (find?.tabId === t.id) { find = null; strips(); } });
