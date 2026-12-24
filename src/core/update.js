@@ -161,7 +161,7 @@ export class Updater extends EventEmitter {
     const ctl = new AbortController(); let timer; const alive = () => { clearTimeout(timer); timer = setTimeout(() => ctl.abort(), this.stall); }; alive();
     let out;
     try {
-      const res = await this.fetch(new URL(m.file, this.feed).href, { redirect: 'error', signal: ctl.signal, headers: from ? { range: `bytes=${from}-` } : {} });
+      const res = await this.fetch(`${new URL(m.file, this.feed).href}?${m.sha256.slice(0, 16)}`, { redirect: 'error', signal: ctl.signal, headers: from ? { range: `bytes=${from}-` } : {} });
       if (from && res.status === 206) { if (!(res.headers.get('content-range') ?? '').startsWith(`bytes ${from}-`)) throw new Error('The update server sent the wrong part.'); }
       else if (res.status === 200) from = 0; else throw new Error(`The update server answered ${res.status}.`);
       out = fs.openSync(part, from ? 'a' : 'w', 0o600); let n = from, pct = -1;
