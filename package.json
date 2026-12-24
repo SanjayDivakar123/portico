@@ -3,6 +3,7 @@
   "productName": "Portico",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "A sidebar browser your own agents can use, with permissions you control. Portico is a placeholder name.",
   "type": "module",
   "main": "src/main/main.js",
