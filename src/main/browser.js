@@ -1,7 +1,9 @@
 import { WebContentsView, session, app, shell as os, Menu, clipboard } from 'electron';
+import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { providerOf } from '../core/providers.js';
+import { chosen } from '../core/history.js';
 import { id, readJson, writeJson, webOrigin, sameSite, AgentError } from '../core/util.js';
 
 const GAP = 8, STRIP = 44, PANEL = 348, DOT = ['violet', 'blue', 'teal', 'green', 'amber', 'rose', 'slate'];
@@ -25,7 +27,7 @@ export class Browser extends EventEmitter {
     this.archive = s?.archive ?? [];
     this.settings = { search: 'google', archiveHours: 12, lockMinutes: 60, remote: null, autoUpdate: true, neverSave: [], ...s?.settings };
     this.ui = { sidebar: 252, hidden: false, panel: false, view: 'page', ...s?.ui, view: 'page' };
-    this.history = readJson(this.historyFile, []);
+    const past = readJson(this.historyFile, []); this.history = (Array.isArray(past) ? past : []).filter((h) => webOrigin(h?.url)); this.historyRev = 0; // rev: goes up when something was removed or imported, or a tab was closed
     this.strips = 0; this.menuOpen = 0; this.mouseDown = false; this.agentLive = new Map(); this.sessions = new Set(); this.downloads = [];
     setInterval(() => this.archiveOld(), 10 * 60_000).unref();
     this.archiveOld();
@@ -37,7 +39,7 @@ export class Browser extends EventEmitter {
     if (save && !this.saveTimer) this.saveTimer = setTimeout(() => this.trySave(), 600);
   }
   /** A full or read-only disk must not stop the browser. Keep the data in memory, say so, and try again. */
-  trySave() { try { this.save(); if (this.unsaved) { this.unsaved = null; this.emit('change'); } } catch (e) { this.unsaved = e.code === 'ENOSPC' ? 'This Mac is out of disk space, so your tabs are not being saved.' : 'Your tabs could not be saved.'; this.historyDirty = true; this.emit('change'); clearTimeout(this.saveTimer); this.saveTimer = setTimeout(() => this.trySave(), 15_000); } }
+  trySave() { try { this.save(); if (this.unsaved) { this.unsaved = null; this.emit('change'); } } catch (e) { this.unsaved = e.code === 'ENOSPC' ? 'This Mac is out of disk space, so your tabs and history are not being saved.' : 'Your tabs and history could not be saved.'; this.historyDirty = true; this.emit('change'); clearTimeout(this.saveTimer); this.saveTimer = setTimeout(() => this.trySave(), 15_000); } }
   save() {
     clearTimeout(this.saveTimer); this.saveTimer = null;
     const strip = ({ view, loading, error, audible, muted, waiting, ...t }) => t;
@@ -97,7 +99,7 @@ export class Browser extends EventEmitter {
   wire(t, wc) {
     const up = (patch, o) => { Object.assign(t, patch); this.changed(o); };
     const live = { save: false };
-    wc.on('page-title-updated', (_e, title) => { up({ title: title.slice(0, 300) }); const h = this.history[0]; if (h?.url === t.url) { h.title = t.title; this.historyDirty = true; } });
+    wc.on('page-title-updated', (_e, title) => { up({ title: title.slice(0, 300) }); const h = this.history.find((x) => x.url === t.url); if (h && h.title !== t.title) { h.title = t.title; this.historyDirty = true; } });
     wc.on('did-start-loading', () => up({ loading: true }, live));
     wc.on('did-stop-loading', () => { up({ loading: false }, live); this.emit('loaded', t); });
     wc.on('did-start-navigation', (e) => { if (e.isMainFrame && !e.isSameDocument) { up({ error: null, waiting: false }, live); this.layout(); } });
@@ -147,6 +149,17 @@ export class Browser extends EventEmitter {
     const i = this.history.findIndex((h) => h.url === url); const old = i >= 0 ? this.history.splice(i, 1)[0] : { url, title: '', n: 0 };
     old.n++; old.t = Date.now(); this.history.unshift(old); this.history.length = Math.min(this.history.length, MAX_HISTORY); this.historyDirty = true;
   }
+  /**
+   * Deletes from the history and from the closed tabs, so a page that was deleted does not live on in the other list. Written to disk at once.
+   * `what`: { urls } or { day } or { range: 'hour' | 'today' | 'all' }.
+   */
+  forget(what) {
+    const hit = chosen(what), gone = new Set(), before = this.history.length;
+    this.history = this.history.filter((h) => !hit(h) || !gone.add(h.url)); this.archive = this.archive.filter((a) => !hit(a) && !gone.has(a.url));
+    this.historyDirty = true; this.historyRev++;
+    if (what.range === 'all') try { const dir = path.dirname(this.historyFile); for (const f of fs.readdirSync(dir)) if (/^history\.json\..+/.test(f)) fs.rmSync(path.join(dir, f)); } catch {} // damaged copies kept by readJson
+    this.changed({ save: false }); this.trySave(); return before - this.history.length;
+  }
   activate(tid) {
     const t = this.tabs.get(tid); if (!t) return;
     this.spaceId = t.spaceId; this.space.active = tid; t.last = Date.now(); this.ui.view = 'page';
@@ -159,7 +172,7 @@ export class Browser extends EventEmitter {
     this.unload(t);
     this.splits = this.splits.filter((s) => !s.ids.includes(t.id));
     this.tabs.delete(t.id); this.emit('dropped', t);
-    if (!t.owner) { this.archive = [{ url: t.url, title: t.title, favicon: t.favicon, t: Date.now(), spaceId: t.spaceId }, ...this.archive.filter((a) => a.url !== t.url)].slice(0, 200); }
+    if (!t.owner) { this.archive = [{ url: t.url, title: t.title, favicon: t.favicon, t: Date.now(), spaceId: t.spaceId }, ...this.archive.filter((a) => a.url !== t.url)].slice(0, 200); this.historyRev++; }
   }
   close(tid) {
     const t = this.tabs.get(tid); if (!t) return;
@@ -174,7 +187,11 @@ export class Browser extends EventEmitter {
     }
     this.layout(); if (wasActive) this.focusPage();
   }
-  reopen() { const a = this.archive.shift(); if (a) this.create({ url: a.url, spaceId: this.spaces.some((s) => s.id === a.spaceId) ? a.spaceId : this.spaceId }); }
+  /** The tab closed last, or the one with this address. */
+  reopen({ url = null, background = false } = {}) {
+    const i = url ? this.archive.findIndex((a) => a.url === url) : 0, [a] = i < 0 ? [] : this.archive.splice(i, 1); if (!a) return; this.historyRev++;
+    const t = this.create({ url: a.url, spaceId: this.spaces.some((s) => s.id === a.spaceId) ? a.spaceId : this.spaceId, background }); if (background) this.ensure(t);
+  }
   clearToday() { for (const t of this.inSpace()) if (!t.pinned && t.id !== this.space.active && !this.splitOf(this.space.active)?.ids.includes(t.id)) this.drop(t); this.layout(); }
   archiveOld() {
     const h = this.settings.archiveHours; if (!h) return;
@@ -219,7 +236,7 @@ export class Browser extends EventEmitter {
   importHistory(list) {
     const have = new Map(this.history.map((h) => [h.url, h])); let added = 0;
     for (const h of list) { const old = have.get(h.url); if (old) { old.n = Math.max(old.n, h.n); old.t = Math.max(old.t ?? 0, h.t); old.title ||= h.title; } else { const n = { url: h.url, title: h.title, n: h.n, t: h.t }; have.set(h.url, n); added++; } }
-    this.history = [...have.values()].sort((a, b) => (b.t ?? 0) - (a.t ?? 0)).slice(0, MAX_HISTORY); this.historyDirty = true; this.changed(); return { added, skipped: list.length - added };
+    this.history = [...have.values()].sort((a, b) => (b.t ?? 0) - (a.t ?? 0)).slice(0, MAX_HISTORY); this.historyDirty = true; this.historyRev++; this.changed(); return { added, skipped: list.length - added };
   }
   go(url, tid = this.space.active) {
     const t = this.tabs.get(tid);

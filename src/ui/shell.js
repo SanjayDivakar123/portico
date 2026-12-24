@@ -1,4 +1,4 @@
-import { html, render, useState, useEffect, useRef } from '/lib/preact.js';
+import { html, render, Component, useState, useEffect, useMemo, useRef } from '/lib/preact.js';
 import { Icon, Fav, host, call, quiet } from './icons.js';
 
 let drag = null;
@@ -201,6 +201,57 @@ function BookmarksView({ s }) {
     ${[...groups].map(([f, list]) => html`<h2 key=${f}>${f || 'Bookmarks'}</h2><div class="list">${list.map((b) => html`<div class="item" key=${b.id}><button class="l" onClick=${() => quiet('openBookmark', b.id)}><div>${b.title}</div><div><small>${host(b.url)}</small></div></button><button class="btn danger" onClick=${() => quiet('removeBookmark', b.id)}>Remove</button></div>`)}</div>`)}
     ${hits.length > 400 ? html`<p class="mute" style="margin-top:12px">Showing the first 400. Search to narrow this down.</p>` : null}${all.length && !hits.length ? html`<p class="mute" style="margin-top:14px">Nothing matches.</p>` : null}</div>`;
 }
+// ---------- history
+const clock = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' }), short = new Intl.DateTimeFormat([], { month: 'short', day: 'numeric' }), site = (u) => { try { return new URL(u).origin; } catch { return ''; } };
+/** One line. Only drawn again when something in it changed: there can be thousands. */
+class Visit extends Component {
+  shouldComponentUpdate(n) { const a = this.props; return a.on !== n.on || a.icon !== n.icon || a.r.title !== n.r.title || a.r.t !== n.r.t; }
+  render({ r, on, icon, act, closed }) {
+    const name = r.title || host(r.url), time = !r.t ? '' : closed && new Date(r.t).toDateString() !== new Date().toDateString() ? short.format(r.t) : clock.format(r.t);
+    return html`<li class=${`visit ${on ? 'on' : ''}`}>${closed ? null : html`<input type="checkbox" aria-label=${`Select ${name}`} checked=${on} onClick=${(e) => act.current.pick(r.url, e.shiftKey)} />`}
+      <button class="open" title=${r.url} aria-label=${[name, host(r.url), time].filter(Boolean).join(', ')} onClick=${(e) => act.current.open(r.url, e.metaKey, closed)} onAuxClick=${(e) => e.button === 1 && act.current.open(r.url, true, closed)} onKeyDown=${(e) => act.current.key(e, r.url, closed)}><span class="w">${time}</span><${Fav} t=${{ favicon: icon }} /><span class="t">${name}</span><small>${host(r.url)}</small></button>
+      <button class="ib" title=${closed ? 'Remove from this list' : 'Delete from history'} aria-label=${closed ? `Remove ${name} from closed tabs` : `Delete ${name} from history`} onClick=${(e) => act.current.del(r.url, closed, e.currentTarget)}><${Icon} n="x" s="13" /></button></li>`;
+  }
+}
+const STEP = 200;
+function HistoryView({ s }) {
+  const [q, setQ] = useState(''), [limit, setLimit] = useState(STEP), [d, setD] = useState(null), [sel, setSel] = useState(new Set()), [note, setNote] = useState(''), [wide, setWide] = useState(false);
+  const root = useRef(), field = useRef(), more = useRef(), turn = useRef(0), from = useRef(null), next = useRef(null), act = useRef({});
+  const load = () => { const me = ++turn.current; return call('history', q, limit).then((r) => { if (me === turn.current) setD(r); }, (e) => setNote(e.message)); };
+  // Visits made while this page is open are left out until something else changes, so the list does not move under the pointer.
+  useEffect(() => { load(); }, [q, limit, s.history.rev]);
+  useEffect(() => { const f = () => { field.current?.focus(); field.current?.select(); }; f(); return window.portico.on('focus-history', f); }, []);
+  useEffect(() => { const day = new Date().getDate(), t = setInterval(() => new Date().getDate() !== day && load(), 30_000); return () => clearInterval(t); }, [d]);
+  useEffect(() => { if (!d?.more || !more.current) return; const o = new IntersectionObserver((x) => x.some((y) => y.isIntersecting) && setLimit(limit + STEP * 2), { root: root.current.closest('.body'), rootMargin: '900px' }); o.observe(more.current); return () => o.disconnect(); }, [d]);
+  const rows = () => [...root.current.querySelectorAll('.visit .open')];
+  // After a delete the keyboard stays where it was instead of jumping to the top.
+  useEffect(() => { if (next.current === null) return; const l = rows(), b = l[Math.min(next.current, l.length - 1)]; next.current = null; (b ?? field.current)?.focus(); }, [d]);
+  const search = (v) => { setQ(v); setLimit(STEP); setSel(new Set()); from.current = null; setNote(''); root.current.closest('.body').scrollTop = 0; };
+  const remove = (what) => call('historyDelete', what).then((r) => { if (r.canceled) { next.current = null; return; } setSel(new Set()); from.current = null; setNote(r.saved === false ? 'Deleted here, but this Mac could not write to disk yet. Portico keeps trying.' : r.deleted ? `${count(r.deleted, 'page')} deleted.` : 'Nothing to delete.'); }, (e) => setNote(e.message));
+  act.current = {
+    open: (url, back, closed) => { if (back) setNote('Opened in the background.'); quiet(closed ? 'closedOpen' : 'historyOpen', url, back); },
+    pick: (url, shift) => {
+      const all = d.days.flatMap((x) => x.rows.map((r) => r.url)), a = all.indexOf(from.current), b = all.indexOf(url), on = !sel.has(url), to = new Set(sel);
+      for (const u of shift && a >= 0 ? all.slice(Math.min(a, b), Math.max(a, b) + 1) : [url]) if (on) to.add(u); else to.delete(u); from.current = url; setSel(to);
+    },
+    del: (url, closed, el) => { next.current = el ? rows().indexOf(el.closest('.visit').querySelector('.open')) : null; if (closed) quiet('closedRemove', url); else remove({ urls: [url] }); },
+    key: (e, url, closed) => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const l = rows(), i = l.indexOf(e.currentTarget) + (e.key === 'ArrowDown' ? 1 : -1); if (i < 0) field.current.focus(); else l[i]?.focus(); }
+      else if (e.key === 'Enter' && e.metaKey) { e.preventDefault(); act.current.open(url, true, closed); }
+      else if (e.key === 'Backspace' || e.key === 'Delete') { e.preventDefault(); if (sel.size && !closed) remove({ urls: [...sel] }); else act.current.del(url, closed, e.currentTarget); }
+    },
+  };
+  const closed = d?.closed ?? [], few = wide || q ? closed.slice(0, 200) : closed.slice(0, 3);
+  const list = useMemo(() => d && html`${few.length ? html`<section aria-label="Recently closed"><h2>Recently closed${closed.length > 3 && !q ? html`<span class="sp" /><button class="btn" aria-expanded=${wide} onClick=${() => setWide(!wide)}>${wide ? 'Show Fewer' : `Show All ${closed.length}`}</button>` : null}</h2><ul class="list" role="list">${few.map((r) => html`<${Visit} key=${r.url} r=${r} icon=${d.icons[site(r.url)]} on=${false} act=${act} closed=${true} />`)}</ul></section>` : null}
+    ${d.days.map((x) => html`<section key=${x.day} aria-label=${x.label}><h2>${x.label}<small class="mute">${x.count.toLocaleString()}</small><span class="sp" />${q ? null : html`<button class="btn" aria-label=${`Delete everything from ${x.label}`} onClick=${() => remove({ day: x.day })}>Delete Day</button>`}</h2><ul class="list" role="list">${x.rows.map((r) => html`<${Visit} key=${r.url} r=${r} icon=${d.icons[site(r.url)]} on=${sel.has(r.url)} act=${act} />`)}</ul></section>`)}`, [d, sel, wide]);
+  return html`<div ref=${root} class="hist" onKeyDown=${(e) => { if (e.key === 'Escape' && (sel.size || q)) { if (sel.size) setSel(new Set()); else search(''); } }}><h1>History</h1><p class="lead">Each page is listed once, at your latest visit. Stored only on this Mac. Agents cannot see or change it.</p>
+    <div class="tools"><input ref=${field} class="field" type="search" placeholder="Search by title or address" aria-label="Search history" value=${q} onInput=${(e) => search(e.target.value)} onKeyDown=${(e) => { if (e.key === 'ArrowDown') { e.preventDefault(); rows()[0]?.focus(); } }} />
+      <div class="acts">${sel.size ? html`<button class="btn danger" onClick=${() => remove({ urls: [...sel] })}>Delete ${sel.size.toLocaleString()} Selected</button><button class="btn" onClick=${() => setSel(new Set())}>Clear Selection</button>`
+        : q ? (d?.total ? html`<button class="btn" onClick=${() => call('historyUrls', q).then((u) => setSel(new Set(u)))}>Select All ${d.total.toLocaleString()} Found</button>` : null)
+        : d?.all || closed.length ? html`<button class="btn" onClick=${() => remove({ range: 'hour' })}>Delete Last Hour</button><button class="btn" onClick=${() => remove({ range: 'today' })}>Delete Today</button><button class="btn danger" onClick=${() => remove({ range: 'all' })}>Delete All…</button>` : null}<span class="mute" role="status">${note}</span></div></div>
+    ${list}${d?.more ? html`<button ref=${more} class="btn" style="margin-top:14px" onClick=${() => setLimit(limit + STEP * 2)}>Show More</button>` : null}
+    ${d && !d.total ? html`<p class="mute" style="margin-top:22px">${q ? (closed.length ? 'Nothing else matches.' : 'Nothing matches.') : 'Nothing here yet. Pages you visit are listed here, newest first.'}</p>` : null}</div>`;
+}
 const count = (n, one, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 function ImportView({ s }) {
   const [found, setFound] = useState(null), [src, setSrc] = useState(null), [prof, setProf] = useState(null), [pick, setPick] = useState(''), [see, setSee] = useState(null), [want, setWant] = useState({ bookmarks: true, history: true, pinned: true, open: true, extensions: true }), [err, setErr] = useState(null), [wait, setWait] = useState(false), [done, setDone] = useState(null), [steps, setSteps] = useState([]), [csv, setCsv] = useState(null), turn = useRef(0); // answers for a browser you have since left are dropped
@@ -276,14 +327,14 @@ function Updates({ s }) {
     <p class="mute" style="margin-top:20px">Every update is signed. Portico checks the signature before installing and refuses anything altered or older.</p></div>`;
 }
 function General({ s }) {
-  const [cleared, setCleared] = useState(false); const pick = (k, opts) => html`<select value=${s.settings[k]} onChange=${(e) => quiet('setting', k, e.target.value)}>${opts.map(([v, l]) => html`<option value=${v} selected=${String(v) === String(s.settings[k])}>${l}</option>`)}</select>`;
+  const pick = (k, opts) => html`<select value=${s.settings[k]} onChange=${(e) => quiet('setting', k, e.target.value)}>${opts.map(([v, l]) => html`<option value=${v} selected=${String(v) === String(s.settings[k])}>${l}</option>`)}</select>`;
   return html`<div><h1>General</h1><p class="lead">Portico ${s.version}. Free and open source, under the MIT license.</p>
     <div class="opt"><div class="l">Search engine</div>${pick('search', s.searches)}</div>
     <div class="opt"><div class="l">Close unused Today tabs<small>Pinned tabs stay.</small></div>${pick('archiveHours', [[12, 'After 12 hours'], [24, 'After 1 day'], [168, 'After 7 days'], [0, 'Never']])}</div>
     <div class="opt"><div class="l">Lock the vault<small>It also locks when the screen locks, unless you choose “Only when I quit”.</small></div>${pick('lockMinutes', [[15, 'After 15 minutes away'], [60, 'After 1 hour away'], [240, 'After 4 hours away'], [0, 'Only when I quit']])}</div>
-    <div class="opt"><div class="l">History and closed tabs<small>Used for suggestions. Stored only on this Mac.</small></div><button class="btn" onClick=${() => call('clearHistory').then(() => setCleared(true))}>${cleared ? 'Cleared' : 'Clear'}</button></div></div>`;
+    <div class="opt"><div class="l">History and closed tabs<small>Search, open or delete them. Stored only on this Mac.</small></div><button class="btn" onClick=${() => quiet('view', 'history')}>Open History</button></div></div>`;
 }
-const VIEWS = [['agents', 'Agents', 'agent', Agents], ['vault', 'Passwords and Cards', 'key', VaultView], ['bookmarks', 'Bookmarks', 'star', BookmarksView], ['extensions', 'Extensions', 'puzzle', ExtensionsView], ['import', 'Import', 'inbox', ImportView], ['activity', 'Vault Activity', 'history', ActivityView], ['sync', 'Sync', 'macs', SyncView], ['updates', 'Updates', 'update', Updates], ['general', 'General', 'gear', General]];
+const VIEWS = [['agents', 'Agents', 'agent', Agents], ['vault', 'Passwords and Cards', 'key', VaultView], ['bookmarks', 'Bookmarks', 'star', BookmarksView], ['history', 'History', 'history', HistoryView], ['extensions', 'Extensions', 'puzzle', ExtensionsView], ['import', 'Import', 'inbox', ImportView], ['activity', 'Vault Activity', 'lock', ActivityView], ['sync', 'Sync', 'macs', SyncView], ['updates', 'Updates', 'update', Updates], ['general', 'General', 'gear', General]];
 function Settings({ s }) {
   const V = VIEWS.find((v) => v[0] === s.ui.view)[3];
   return html`<div class="set"><nav>${VIEWS.map(([k, l, i]) => html`<button aria-current=${k === s.ui.view} onClick=${() => quiet('view', k)}><${Icon} n=${i} />${l}</button>`)}<span class="sp" /><button onClick=${() => quiet('view', 'page')}><${Icon} n="back" />Back to Tabs</button></nav><div class="body"><${V} key=${s.ui.view} s=${s} /></div></div>`;
@@ -295,7 +346,7 @@ function Main({ s }) {
   const size = useDrag((x) => quiet('ratio', (x - s.rects.box.x) / s.rects.box.width));
   return html`${ids.map((i) => { const t = s.tabs.find((x) => x.id === i), busy = s.activity.some((a) => a.tabId === i);
     return html`<div key=${i} class=${`pane ${busy ? 'agent' : split && i === s.active ? 'focus' : ''}`} style=${at(s.rects.panes[i])}>${t?.error ? html`<div class="empty"><h1>${t.error.code ? `${host(t.error.url)} is not available` : 'This page stopped working'}</h1><p>${reason(t.error)}</p><button class="btn main" onClick=${() => { quiet('activate', i).then(() => quiet('nav', 'reload')); }}>Try Again</button></div>`
-      : t ? null : html`<div class="empty"><h1>${s.spaces.find((x) => x.id === s.spaceId).name}</h1><p>Nothing open here.</p>${s.tabs.length ? null : html`<button class="btn" onClick=${() => quiet('view', 'import')}>Import from Another Browser</button>`}<div class="keys"><span>New tab or search</span><kbd>⌘ T</kbd><span>Give an agent a task</span><kbd>⌘ J</kbd><span>Split view</span><kbd>⌃ ⇧ =</kbd><span>Reopen closed tab</span><kbd>⌘ ⇧ T</kbd></div></div>`}</div>`; })}
+      : t ? null : html`<div class="empty"><h1>${s.spaces.find((x) => x.id === s.spaceId).name}</h1><p>Nothing open here.</p>${s.tabs.length ? null : html`<button class="btn" onClick=${() => quiet('view', 'import')}>Import from Another Browser</button>`}<div class="keys"><span>New tab or search</span><kbd>⌘ T</kbd><span>Give an agent a task</span><kbd>⌘ J</kbd><span>Split view</span><kbd>⌃ ⇧ =</kbd><span>Reopen closed tab</span><kbd>⌘ ⇧ T</kbd><span>History</span><kbd>⌘ Y</kbd></div></div>`}</div>`; })}
     ${sp ? html`<div class="grip" key="grip" style=${`left:${s.rects.panes[sp.ids[1]].x - 8}px;top:${s.rects.box.y}px;height:${s.rects.box.height}px;bottom:auto`} ...${size} />` : null}`;
 }
 const reason = (e) => ({ '-105': 'The address could not be found. Check the spelling.', '-106': 'This Mac is offline.', '-102': 'The site refused the connection.', '-118': 'The site took too long to answer.' }[e.code] ?? (e.code <= -200 && e.code > -300 ? 'The site’s security certificate is not valid, so the page was blocked.' : e.code ? `The page could not be loaded (${e.desc}).` : 'Reload it to continue.'));

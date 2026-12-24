@@ -12,7 +12,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, what, ms = 8000) => { for (const e = Date.now() + ms; ;) { const v = await f(); if (v) return v; if (Date.now() > e) throw new Error(`timeout: ${what}`); await sleep(80); } };
 const step = async (name, fn) => { try { await fn(); console.log(`ok   ${++n} ${name}`); } catch (e) { fails++; console.log(`FAIL ${++n} ${name}\n     ${String(e.stack).split('\n').slice(0, 5).join('\n     ')}`); } };
 const start = async () => {
-  app = await _electron.launch({ executablePath: process.env.PORTICO_ELECTRON || electronPath, args: [ROOT, `--profile-dir=${profile}`, "--import-home=/var/empty"] });
+  app = await _electron.launch({ executablePath: process.env.PORTICO_ELECTRON || electronPath, args: [ROOT, `--profile-dir=${profile}`, '--agent-port=27810', "--import-home=/var/empty"] });
   app.process().stderr.on('data', (d) => { const s = String(d); if (/Error|Unhandled/i.test(s) && !/DevTools|gpu|ssl|task_policy/i.test(s)) console.log('  [app]', s.trim().slice(0, 400)); });
   await until(async () => (await app.evaluate(({ webContents }) => webContents.getAllWebContents().filter((w) => w.getURL().startsWith('portico-ui') && !w.isLoading()).length)) === 3, 'ui');
   await sleep(500);

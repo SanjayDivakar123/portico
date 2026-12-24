@@ -89,6 +89,13 @@ The connector tells the browser which task each call is for. The main process ch
 - The site comes from the frame's real origin, not from the page. Frames of another site than the page around them are ignored.
 - "Never for this site" is a list of addresses in the normal settings file, not in the vault.
 
+## History
+
+- A plain file in the profile folder, readable only by your Mac account: address, title, number of visits and the time of the latest one. It is not encrypted and never syncs.
+- Agents have no tool to list, search, open or delete it, and cannot open the page that shows it. Extensions have no access either.
+- Pages an agent opens in its own tabs are recorded like any other, so you can see where it went. Its closed tabs are not listed under Recently closed.
+- Deleting takes a page out of the history and the closed tabs, and both files are written again at once. Open tabs, bookmarks, cookies and the web cache stay.
+
 ## Import
 
 Only a person can start an import. Source files are copied before reading and never changed. Passwords come only from an export file the person made and picked, and go straight into the vault.

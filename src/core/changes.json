@@ -1,4 +1,9 @@
 {
+ "0.9.0": [
+  "History page: press ⌘Y. Pages by day, newest first, with search by title or address.",
+  "Delete one page, a selection, a day, the last hour, today or everything. Deleted pages also leave the suggestions and the file on disk.",
+  "Recently closed tabs are listed at the top."
+ ],
  "0.8.1": [
   "Fixed: paired agents and Macs lost the browser when another app had taken its port. It now keeps its port, says so if something else has it, and reconnects when it is free."
  ],

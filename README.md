@@ -29,6 +29,10 @@ Settings, **Sync**. On one Mac choose **Add Another Mac** and create a code; on 
 - Never: agents, their permissions, tasks, remembered approvals, history, website sign-ins, lock and update settings.
 - If something was changed on two Macs, the later change wins. Closing a tab closes it everywhere, except where you are looking at it.
 
+## History
+
+⌘Y lists the pages you visited by day, with search, and the tabs you closed last. Each page is listed once, at its latest visit; the 12,000 most recent are kept, only on this Mac. You can delete one page, a selection, a day, the last hour, today or everything. Agents cannot see or change it. Pages an agent opens in its own tabs are listed like yours.
+
 ## Extensions
 
 Open an extension in the Chrome Web Store and press **Add to Portico**, or go to Settings, **Extensions**. You see what it can do before it is added. An extension that can read a page can also read passwords and cards that are filled in there.
@@ -86,7 +90,7 @@ Set per agent, under Agents:
 
 ## Shortcuts
 
-⌘T new tab · ⌘L address · ⌘J tasks · ⌘. stop all agents · ⌘D pin · ⌃⇧= split view · ⌘S sidebar (hidden: move the pointer to the left edge) · ⌃1–9 spaces · ⌥⌘↑/↓ tabs · ⇧⌘T reopen · ⇧⌘L fill a password · ⇧⌘A agents
+⌘T new tab · ⌘L address · ⌘J tasks · ⌘. stop all agents · ⌘D pin · ⌃⇧= split view · ⌘S sidebar (hidden: move the pointer to the left edge) · ⌃1–9 spaces · ⌥⌘↑/↓ tabs · ⇧⌘T reopen · ⌘Y history · ⇧⌘L fill a password · ⇧⌘A agents
 
 ## Known limits
 

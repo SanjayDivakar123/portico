@@ -16,6 +16,7 @@ import { Browser, Driver, SEARCH } from './browser.js';
 import { Peek } from './peek.js';
 import { Importer, PASSWORD_STEPS } from '../core/importers.js';
 import { Bookmarks } from '../core/bookmarks.js';
+import { page as historyPage, find as historyFind, chosen } from '../core/history.js';
 import { Offers } from '../core/offers.js';
 import { Leases } from '../core/leases.js';
 import { Extensions } from './extensions.js';
@@ -108,7 +109,7 @@ const start = async () => {
   const connectorSource = app.isPackaged ? path.join(process.resourcesPath, 'connector/portico-agent.mjs') : path.join(ROOT, 'connector/portico-agent.mjs');
   connectorPath = path.join(dir, 'connector/portico-agent.mjs');
   fs.mkdirSync(path.dirname(connectorPath), { recursive: true }); fs.copyFileSync(connectorSource, connectorPath);
-  server = new AgentServer({ registry, tasks, activity, broker, driver, redactor, dir, connectorFile: connectorSource, port: Number.isInteger(browser.settings.port) ? browser.settings.port : 7810 });
+  server = new AgentServer({ registry, tasks, activity, broker, driver, redactor, dir, connectorFile: connectorSource, port: Number.isInteger(browser.settings.port) ? browser.settings.port : (!app.isPackaged && +app.commandLine.getSwitchValue('agent-port')) || 7810 }); // the switch: so tests stay off the port of a real Portico
   sync = server.sync = new Sync({ file: path.join(dir, 'sync.json'), vault, name: nodeOs.hostname().replace(/\.(local|lan|home|ts\.net).*$/, '').replace(/-/g, ' '), data: syncData({ browser, bookmarks, vault, extensions, searches: SEARCH }) });
   if (browser.first && sync.active) sync.restore();
   sync.addListener('change', push); let soon = null; const look = () => { soon ??= setTimeout(() => { soon = null; if (!quitting) try { sync.scan(); } catch (e) { console.error(e); } }, 1500); }; for (const e of [browser, bookmarks, vault, extensions]) e.on('change', look);
@@ -241,7 +242,7 @@ function state() {
     vault: { exists: vault.exists, unlocked: vault.unlocked, here: vault.unlocked && b.active ? vault.logins().filter((l) => driver.loginOrigins(b.active.id).includes(l.origin)).length : 0 },
     agents: registry.list().map(({ tokenHash, hint, ...a }) => ({ ...a, busy: activity.current().some((x) => x.agentId === a.id), hint, grant: vault.unlocked ? vault.grant(tokenHash) : null })),
     pairing: registry.pendingCode, remote: { address: server.remote ?? null, error: remoteError ?? (server.port !== server.usual && (registry.list().length || sync.active) ? `Another app is using port ${server.usual}, so paired agents and Macs cannot reach Portico. It reconnects by itself when that app is closed.` : null), port: server.port },
-    tasks: tasks.list().slice(-60).reverse(), version: app.getVersion(), update: updater.state(), sync: sync.view(), elsewhere: Object.entries(browser.settings.syncedExtensions ?? {}).filter(([i]) => !extensions.get(i)).map(([i, name]) => ({ id: i, name })), extensions: extensions.list(), toolbar: extensions.toolbar(), storeOffer: storeOffer(), changes: CHANGES[app.getVersion()] ?? [], first: browser.first, bookmarks: { count: bookmarks.items.length, here: !!b.active && bookmarks.has(b.active.url) },
+    tasks: tasks.list().slice(-60).reverse(), version: app.getVersion(), update: updater.state(), sync: sync.view(), elsewhere: Object.entries(browser.settings.syncedExtensions ?? {}).filter(([i]) => !extensions.get(i)).map(([i, name]) => ({ id: i, name })), extensions: extensions.list(), toolbar: extensions.toolbar(), storeOffer: storeOffer(), changes: CHANGES[app.getVersion()] ?? [], history: { rev: b.historyRev }, first: browser.first, bookmarks: { count: bookmarks.items.length, here: !!b.active && bookmarks.has(b.active.url) },
   };
 }
 const overlayState = (s) => ({ ...s, overlay, prompts: [...broker.prompts(), ...pagePrompts.map(({ answer, ...p }) => p)] });
@@ -258,10 +259,12 @@ const COMMANDS = () => [
   ['New Space', 'space new', () => openOverlay({ mode: 'space' })], ['Split View with New Tab', 'split', () => splitNew()], ['Leave Split View', 'unsplit split', () => browser.unsplit(), !!browser.splitOf(browser.space.active)],
   ['Send a Task to an Agent', 'task agent', () => api.panel(true)], ['Agents', 'agent pair mcp settings', () => api.view('agents')], ['Passwords and Cards', 'vault passwords cards settings', () => api.view('vault')], ['Vault Activity', 'audit log settings', () => api.view('activity')], ['Check for Updates', 'update version new', () => { api.view('updates'); if (updater.state().status !== 'ready') api.updateCheck().catch(() => {}); }], ['Extensions', 'extensions add-ons chrome web store', () => api.view('extensions')], ['Sync', 'sync other mac devices', () => api.view('sync')], ['Settings', 'preferences general', () => api.view('general')],
   ['Stop All Agents', 'stop agent', () => activity.stop(), registry.list().length > 0], ['Lock Vault', 'lock vault', () => vault.lock(), vault.unlocked], ['Pin or Unpin Tab', 'pin unpin', () => browser.active && browser.move(browser.active.id, { pinned: !browser.active.pinned }), !!browser.active],
-  ['Bookmark This Page', 'bookmark save', () => api.bookmarkPage(), !!browser.active], ['Bookmarks', 'bookmarks', () => api.view('bookmarks')], ['Import from Another Browser', 'import arc chrome firefox safari edge brave', () => api.view('import')],
+  ['Bookmark This Page', 'bookmark save', () => api.bookmarkPage(), !!browser.active], ['Bookmarks', 'bookmarks', () => api.view('bookmarks')], ['History', 'history visited pages recently closed', () => showHistory()], ['Import from Another Browser', 'import arc chrome firefox safari edge brave', () => api.view('import')],
   ['Clear Today Tabs', 'clear archive', () => browser.clearToday()], ['Reopen Closed Tab', 'reopen archive', () => browser.reopen(), browser.archive.length > 0], ['Hide or Show Sidebar', 'sidebar', () => api.toggleSidebar()],
   ...browser.spaces.filter((s) => s.id !== browser.spaceId).map((s) => [`Go to ${s.name}`, `space ${s.name}`, () => browser.setSpace(s.id)]),
 ].filter((c) => c[3] !== false);
+const MANY = 50; // deleting more pages than this asks first
+const showHistory = () => { if (overlay.mode === 'command') api.closeOverlay(); api.view('history'); shellView.webContents.send('focus-history'); };
 let splitFrom = null, csvFile = null;
 const splitNew = () => { if (!browser.active) return openOverlay({ mode: 'command' }); splitFrom = browser.space.active; openOverlay({ mode: 'command', split: true }); };
 
@@ -307,8 +310,9 @@ const api = {
   sidebar: (w) => { browser.ui.sidebar = Math.round(Math.min(420, Math.max(210, +w))); browser.layout(); }, toggleSidebar: () => { browser.ui.hidden = !browser.ui.hidden; peek.sync({ hint: true }); browser.layout(); },
   peekHold: (why, on) => { if (!peek.open) return; if (on) peek.hold.add(String(why)); else peek.hold.delete(String(why)); },
   panel: (on) => { browser.ui.panel = on ?? !browser.ui.panel; browser.layout(); if (browser.ui.panel) { shellView.webContents.focus(); shellView.webContents.send('focus-task'); } },
-  view: (v) => { browser.ui.view = ['page', 'agents', 'vault', 'bookmarks', 'import', 'activity', 'updates', 'extensions', 'sync', 'general'].includes(v) ? v : 'page'; browser.layout(); browser.focusPage(); },
+  view: (v) => { browser.ui.view = ['page', 'agents', 'vault', 'bookmarks', 'history', 'import', 'activity', 'updates', 'extensions', 'sync', 'general'].includes(v) ? v : 'page'; browser.layout(); browser.focusPage(); },
   find: (text, opts = {}) => {
+    if (browser.ui.view === 'history' && text !== null) return void shellView.webContents.send('focus-history');
     const wc = browser.active?.view?.webContents; if (!wc) return;
     if (text === null) { find = null; wc.stopFindInPage('keepSelection'); strips(); browser.focusPage(); return; }
     if (!find) { find = { tabId: browser.active.id, text: '', at: 0, of: 0 }; strips(); shellView.webContents.focus(); shellView.webContents.send('focus-find'); }
@@ -319,7 +323,27 @@ const api = {
     if (k === 'search' && SEARCH[v]) browser.settings.search = v; else if (k === 'archiveHours' && [0, 12, 24, 168].includes(+v)) browser.settings.archiveHours = +v; else if (k === 'lockMinutes' && [0, 15, 60, 240].includes(+v)) browser.settings.lockMinutes = +v; else if (k === 'autoUpdate' && typeof v === 'boolean') { browser.settings.autoUpdate = v; if (v) updater.check().catch(() => {}); } else throw new Error('Bad setting.');
     browser.changed();
   },
-  clearHistory: () => { browser.history = []; browser.historyDirty = true; browser.archive = []; browser.changed(); },
+  // history. No agent tool leads here.
+  history: (q = '', limit = 200) => {
+    const r = historyPage(browser.history, { q, limit: Math.min(Math.max(1, +limit || 200), 20_000) }), closed = historyFind(browser.archive, q).map(({ url, title, t }) => ({ url, title, t }));
+    // Icons are not kept with the history. Use those of open and closed tabs of the same site, each sent once.
+    const known = new Map(), icons = {}; for (const t of [...browser.archive, ...browser.tabs.values()]) if (t.favicon) known.set(webOrigin(t.url), t.favicon);
+    for (const x of [...r.days.flatMap((d) => d.rows), ...closed]) { const o = webOrigin(x.url); if (known.has(o)) icons[o] = known.get(o); }
+    return { ...r, all: browser.history.length, closed, icons };
+  },
+  historyUrls: (q) => historyFind(browser.history, q).map((h) => h.url),
+  historyOpen: (url, background) => { if (!webOrigin(url)) return; const t = browser.create({ url, background: !!background }); if (background) browser.ensure(t); },
+  historyDelete: async (what = {}) => {
+    const pick = chosen(what), n = browser.history.filter(pick).length, all = what.range === 'all'; if (!n && !browser.archive.some(pick)) return { deleted: 0 };
+    if (all || n > MANY) {
+      const many = `${n.toLocaleString()} ${n === 1 ? 'page' : 'pages'}`;
+      const { response } = await dialog.showMessageBox(win, { type: 'warning', message: all ? 'Delete your whole history?' : `Delete ${many} from your history?`, detail: `${all ? `${many} and the list of closed tabs will be deleted. ` : ''}This cannot be undone. Open tabs, bookmarks and website sign-ins stay.`, buttons: ['Delete', 'Cancel'], defaultId: 1, cancelId: 1 });
+      if (response !== 0) return { canceled: true };
+    }
+    return { deleted: browser.forget(what), saved: !browser.unsaved };
+  },
+  closedOpen: (url, background) => browser.reopen({ url: String(url), background: !!background }),
+  closedRemove: (url) => { browser.archive = browser.archive.filter((a) => a.url !== url); browser.historyRev++; browser.changed({ save: false }); browser.trySave(); },
   // agents
   addresses: lanAddresses, setRemote: (a) => setRemote(a),
   pair: ({ name, address }) => {
@@ -415,6 +439,7 @@ function buildMenu() {
     { label: 'View', submenu: [k('Find in Page', 'Cmd+F', () => api.find(find?.text ?? '')), { type: 'separator' }, k('Reload', 'Cmd+R', () => browser.nav('reload')), k('Back', 'Cmd+[', () => browser.nav('back')), k('Forward', 'Cmd+]', () => browser.nav('forward')), { type: 'separator' },
       k('Zoom In', 'Cmd+Plus', () => wc()?.setZoomLevel(wc().getZoomLevel() + 0.5)), k('Zoom In', 'Cmd+=', () => wc()?.setZoomLevel(wc().getZoomLevel() + 0.5), { visible: false }), k('Zoom Out', 'Cmd+-', () => wc()?.setZoomLevel(wc().getZoomLevel() - 0.5)), k('Actual Size', 'Cmd+0', () => wc()?.setZoomLevel(0)), { type: 'separator' },
       k('Hide or Show Sidebar', 'Cmd+S', () => api.toggleSidebar()), k('Split View', 'Ctrl+Shift+=', splitNew), k('Leave Split View', 'Ctrl+Shift+-', () => browser.unsplit()), { role: 'togglefullscreen' }, k('Developer Tools', 'Alt+Cmd+I', () => wc()?.toggleDevTools())] },
+    { label: 'History', submenu: [k('Show History', 'Cmd+Y', showHistory), { type: 'separator' }, k('Reopen Last Closed Tab', null, () => browser.reopen())] },
     { label: 'Spaces', submenu: [k('New Space…', 'Ctrl+Shift+N', () => openOverlay({ mode: 'space' })), k('Next Space', 'Alt+Cmd+Right', () => browser.stepSpace(1)), k('Previous Space', 'Alt+Cmd+Left', () => browser.stepSpace(-1)), { type: 'separator' }, ...Array.from({ length: 9 }, (_, i) => k(`Space ${i + 1}`, `Ctrl+${i + 1}`, () => browser.spaces[i] && browser.setSpace(browser.spaces[i].id)))] },
     { label: 'Tabs', submenu: [k('Pin or Unpin', 'Cmd+D', () => browser.active && browser.move(browser.active.id, { pinned: !browser.active.pinned })), k('Bookmark This Page', 'Cmd+Shift+D', () => api.bookmarkPage()), k('Next Tab', 'Alt+Cmd+Down', () => step(1)), k('Previous Tab', 'Alt+Cmd+Up', () => step(-1)), { type: 'separator' }, ...Array.from({ length: 9 }, (_, i) => k(`Tab ${i + 1}`, `Cmd+${i + 1}`, () => { const t = ordered()[i]; if (t) browser.activate(t.id); }, { visible: false })), k('Fill Password or Card', 'Cmd+Shift+L', () => api.fillMine())] },
     { label: 'Agents', submenu: [k('Tasks', 'Cmd+J', () => api.panel()), k('Agents Settings', 'Cmd+Shift+A', () => api.view('agents')), k('Passwords and Cards', 'Cmd+Shift+P', () => api.view('vault')), { type: 'separator' }, k('Stop All Agents', 'Cmd+.', () => activity.stop())] },

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0
+
+- Added: History page (⌘Y, the History menu, the command bar, Settings). Pages by day, newest first, with search by title or address. Click opens a page, ⌘-click opens it in the background.
+- Added: delete one page, a selection, a day, the last hour, today or everything. More than 50 pages, or everything, asks first. Deleted pages also leave the suggestions, the closed tabs and the file on disk.
+- Added: recently closed tabs at the top of that page.
+- Agents have no tool for history and cannot open the page.
+- Fix: the title of a page that finished loading behind another one was missing from the history.
+
 ## 0.8.1
 
 - Fix: paired agents and Macs could not find the browser after another app had taken its port. The port is now remembered, waited for at start, and taken back when it is free. Settings says so meanwhile.
