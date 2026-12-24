@@ -25,7 +25,7 @@ export function buildMcpServer({ agent: owner, via = { taskId: null, listener: n
   tasks.heard(via.listener);
   // Each task keeps to its own tabs. Even with "All tabs" it cannot use one that another running task opened.
   const canSee = (t) => {
-    if (!t || (t.task && t.task !== taskId)) return false;
+    if (!t || !webOrigin(t.url) || (t.task && t.task !== taskId)) return false; // web pages only: an extension's own pages are out of reach
     return registry.get(agent.id)?.tabs === 'all' || (t.owner === agent.id && (t.task ?? null) === taskId) || tasks.openTabFor(agent.id, t.id, taskId);
   };
   // Two tasks must not type into the same page at once. The first one to touch a tab has it until it ends or goes quiet.
@@ -116,7 +116,7 @@ export function buildMcpServer({ agent: owner, via = { taskId: null, listener: n
   });
   tool('fill_saved_item', { uses: true, title: 'Fill a saved login or card', description: 'Fill a saved login or card into a page. You are told which fields were filled, not their values. Logins only fill on their own site. Cards also fill into the card forms of Stripe, Adyen, Braintree, Square and Checkout.com inside a page. It never presses a pay button.', input: { kind, item_id: z.string().max(60), tab_id: tabId }, label: 'Using a saved item' }, async ({ kind: k, item_id, tab_id }, signal) => {
     need(tab_id);
-    const filled = await broker.fill(agent, k, item_id, { tabId: tab_id, origin: (item) => (k === 'login' && item && driver.loginFrames?.(tab_id, item.origin).length ? item.origin : driver.origin(tab_id)), via: k === 'card' && driver.cardSpots ? () => driver.cardSpots(tab_id, signal) : undefined, fill: (o, d, via) => driver.fill(tab_id, k, o, d, signal, via) }, signal);
+    const filled = await broker.fill(agent, k, item_id, { tabId: tab_id, origin: (item) => (k === 'login' && item && driver.loginFrames?.(tab_id, item.origin).length ? item.origin : driver.origin(tab_id)), readers: (o) => driver.readers?.(o) ?? [], via: k === 'card' && driver.cardSpots ? () => driver.cardSpots(tab_id, signal) : undefined, fill: (o, d, via) => driver.fill(tab_id, k, o, d, signal, via) }, signal);
     return `Filled: ${filled.join(', ')}. The values are hidden from you.${k === 'card' ? ' Nothing was submitted.' : ''}`;
   });
   tool('reveal_saved_item', { title: 'Read a saved value', description: 'Get the actual value of a saved field. Needs its own permission, which is usually off. Prefer fill_saved_item.', input: { kind, item_id: z.string().max(60), field: z.enum(['username', 'password', 'number', 'exp', 'cvc', 'holder']) }, label: 'Asking for a saved value' }, async ({ kind: k, item_id, field }, signal) => broker.reveal(agent, k, item_id, field, signal));

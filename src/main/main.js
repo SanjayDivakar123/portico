@@ -18,6 +18,7 @@ import { Importer, PASSWORD_STEPS } from '../core/importers.js';
 import { Bookmarks } from '../core/bookmarks.js';
 import { Offers } from '../core/offers.js';
 import { Leases } from '../core/leases.js';
+import { Extensions } from './extensions.js';
 import { Updater } from '../core/update.js';
 import { FEED, KEYS, BUNDLE_ID, TEAM } from '../core/release.js';
 import CHANGES from '../core/changes.json' with { type: 'json' };
@@ -44,7 +45,7 @@ process.on('uncaughtException', (e) => {
   try { const f = path.join(app.getPath('userData'), 'errors.log'); if (fs.existsSync(f) && fs.statSync(f).size > 200_000) fs.rmSync(f); fs.appendFileSync(f, `${new Date().toISOString()} ${app.getVersion()} ${e?.name} ${e?.code ?? ''}\n${at}\n`, { mode: 0o600 }); } catch {}
 });
 
-let importer, imported = null, bookmarks, leases, updater;
+let importer, imported = null, bookmarks, leases, updater, extensions;
 let win, shellView, overlayView, peekView, peek, browser, driver, vault, registry, audit, broker, tasks, activity, server, redactor;
 let overlay = { mode: null }, pagePrompts = [], offers, find = null, remoteError = null, connectorPath, quitting = false;
 
@@ -95,7 +96,10 @@ const start = async () => {
   browser = new Browser({ dir, win, shellView, overlayView });
   peek = browser.peek = new Peek({ win, view: peekView, browser, cursor: () => screen.getCursorScreenPoint(), blocked: () => overlayView.getVisible() });
   driver = new Driver(browser, redactor);
-  browser.on('session', setupSession); browser.on('folder', (o) => openOverlay({ mode: 'folder', ...o }));
+  extensions = new Extensions({ dir, browser, win, fetch: (u, o) => net.fetch(u, { ...o, credentials: 'omit' }) }); driver.readers = (o) => extensions.readers(o); browser.extra = (wc, p) => extensions.menuItems(wc, p);
+  extensions.on('change', push); extensions.on('review', () => openOverlay({ mode: 'extension', ext: extensions.view() }));
+  extensions.on('ask', (x, done) => { const can = [...x.origins.map((o) => `Read and change pages on ${o}`), ...x.permissions.map((p) => `Use ${p}`)]; if (!can.length) return done(true); if (pagePrompts.length > 3) return done(false); pagePrompts.push({ id: id('ask_'), type: 'extension', name: x.name, can: can.slice(0, 12), answer: done }); showOverlay(); });
+  browser.on('session', (ses) => { setupSession(ses); extensions.attach(ses); }); browser.on('folder', (o) => openOverlay({ mode: 'folder', ...o }));
   if (browser.first) browser.ui.view = 'import';
 
   // The connector lives at a stable path so moving the app does not break paired agents.
@@ -131,7 +135,7 @@ const start = async () => {
   offers = new Offers({ vault, never: () => browser.settings.neverSave ?? [], loading: (t) => !!browser.tabs.get(t)?.view?.webContents.isLoadingMainFrame(), probe: (t, site) => (browser.tabs.get(t)?.view ? driver.loginState(t, site) : null) });
   offers.on('change', () => { if (!offers.shown && ['unlock', 'create'].includes(overlay.mode) && overlay.save) { overlay = { mode: null }; showOverlay(); } strips(); });
   browser.on('loaded', (t) => offers.loaded(t.id)); browser.on('dropped', (t) => offers.closed(t.id));
-  browser.on('navigated', (t) => { offers.navigated(t.id); if (find?.tabId === t.id) { find = null; strips(); } });
+  browser.on('navigated', (t) => { offers.navigated(t.id); strips(); if (find?.tabId === t.id) { find = null; strips(); } });
   for (const e of ['lock-screen', 'suspend']) powerMonitor.on(e, () => { if (browser.settings.lockMinutes) vault.lock(); });
   setInterval(() => { const m = browser.settings.lockMinutes; if (m && vault.unlocked && powerMonitor.getSystemIdleTime() > m * 60) vault.lock(); }, 20_000);
 
@@ -153,9 +157,11 @@ const start = async () => {
   buildMenu();
   await Promise.all([shellView.webContents.loadURL(`${UI}shell.html`), overlayView.webContents.loadURL(`${UI}overlay.html`), peekView.webContents.loadURL(`${UI}peek.html`)]);
   peek.sync();
+  // Extensions have to be in place before the first page loads, but must not hold up the browser.
+  if (extensions.items.some((x) => x.enabled)) await Promise.race([Promise.all(browser.spaces.map((s) => extensions.attach(browser.session(s)))), new Promise((r) => setTimeout(r, 4000))]);
   if (browser.active) browser.activate(browser.active.id); else browser.layout();
   ready = true; for (const u of waitingUrls.splice(0)) openUrl(u);
-  updater.started(); updater.schedule();
+  updater.started(); updater.schedule(); extensions.schedule();
 };
 
 // ---- web sessions
@@ -201,6 +207,11 @@ function syncHints() {
   tidyGrants();
   for (const a of registry.list()) { const g = vault.grant(a.tokenHash), hint = { passwords: g.passwords.access, cards: g.cards.access, save: g.passwords.save }; if (JSON.stringify(hint) !== JSON.stringify(a.hint)) registry.update(a.id, { hint }); }
 }
+/** The page on screen is an extension in the Chrome Web Store that is not here yet. */
+function storeOffer() {
+  const u = browser.ui.view === 'page' && browser.active?.url, m = u && /^https:\/\/(?:chromewebstore\.google\.com\/detail|chrome\.google\.com\/webstore\/detail)\/(?:[^/?#]+\/)?([a-p]{32})(?:[/?#]|$)/.exec(u); if (!m || extensions.get(m[1])) return null;
+  return { id: m[1], name: browser.active.title.replace(/ - Chrome Web Store$/, '') || 'this extension' };
+}
 const attention = () => { if (broker.prompts().length && !win.isFocused()) app.dock?.bounce('informational'); };
 
 // ---- shared state for the two UI pages
@@ -208,7 +219,7 @@ let timer = null;
 function push() { if (!timer && !quitting) timer = setTimeout(() => { timer = null; if (win.isDestroyed()) return; const s = state(); shellView.webContents.send('state', s); peekView.webContents.send('state', s); if (overlayView.getVisible()) overlayView.webContents.send('state', overlayState(s)); }, 16); }
 function strips() {
   const act = activity.current();
-  browser.strips = (act.length ? 1 : 0) + (find ? 1 : 0) + (offers.shown ? 1 : 0);
+  browser.strips = (act.length ? 1 : 0) + (find ? 1 : 0) + (offers.shown ? 1 : 0) + (storeOffer() ? 1 : 0);
   browser.layout();
 }
 function state() {
@@ -222,7 +233,7 @@ function state() {
     vault: { exists: vault.exists, unlocked: vault.unlocked, here: vault.unlocked && b.active ? vault.logins().filter((l) => driver.loginOrigins(b.active.id).includes(l.origin)).length : 0 },
     agents: registry.list().map(({ tokenHash, hint, ...a }) => ({ ...a, busy: activity.current().some((x) => x.agentId === a.id), hint, grant: vault.unlocked ? vault.grant(tokenHash) : null })),
     pairing: registry.pendingCode, remote: { address: server.remote ?? null, error: remoteError, port: server.port },
-    tasks: tasks.list().slice(-60).reverse(), version: app.getVersion(), update: updater.state(), changes: CHANGES[app.getVersion()] ?? [], first: browser.first, bookmarks: { count: bookmarks.items.length, here: !!b.active && bookmarks.has(b.active.url) },
+    tasks: tasks.list().slice(-60).reverse(), version: app.getVersion(), update: updater.state(), extensions: extensions.list(), toolbar: extensions.toolbar(), storeOffer: storeOffer(), changes: CHANGES[app.getVersion()] ?? [], first: browser.first, bookmarks: { count: bookmarks.items.length, here: !!b.active && bookmarks.has(b.active.url) },
   };
 }
 const overlayState = (s) => ({ ...s, overlay, prompts: [...broker.prompts(), ...pagePrompts.map(({ answer, ...p }) => p)] });
@@ -237,7 +248,7 @@ const openOverlay = (o) => { overlay = { ...o, n: Date.now() }; showOverlay(); }
 
 const COMMANDS = () => [
   ['New Space', 'space new', () => openOverlay({ mode: 'space' })], ['Split View with New Tab', 'split', () => splitNew()], ['Leave Split View', 'unsplit split', () => browser.unsplit(), !!browser.splitOf(browser.space.active)],
-  ['Send a Task to an Agent', 'task agent', () => api.panel(true)], ['Agents', 'agent pair mcp settings', () => api.view('agents')], ['Passwords and Cards', 'vault passwords cards settings', () => api.view('vault')], ['Vault Activity', 'audit log settings', () => api.view('activity')], ['Check for Updates', 'update version new', () => { api.view('updates'); if (updater.state().status !== 'ready') api.updateCheck().catch(() => {}); }], ['Settings', 'preferences general', () => api.view('general')],
+  ['Send a Task to an Agent', 'task agent', () => api.panel(true)], ['Agents', 'agent pair mcp settings', () => api.view('agents')], ['Passwords and Cards', 'vault passwords cards settings', () => api.view('vault')], ['Vault Activity', 'audit log settings', () => api.view('activity')], ['Check for Updates', 'update version new', () => { api.view('updates'); if (updater.state().status !== 'ready') api.updateCheck().catch(() => {}); }], ['Extensions', 'extensions add-ons chrome web store', () => api.view('extensions')], ['Settings', 'preferences general', () => api.view('general')],
   ['Stop All Agents', 'stop agent', () => activity.stop(), registry.list().length > 0], ['Lock Vault', 'lock vault', () => vault.lock(), vault.unlocked], ['Pin or Unpin Tab', 'pin unpin', () => browser.active && browser.move(browser.active.id, { pinned: !browser.active.pinned }), !!browser.active],
   ['Bookmark This Page', 'bookmark save', () => api.bookmarkPage(), !!browser.active], ['Bookmarks', 'bookmarks', () => api.view('bookmarks')], ['Import from Another Browser', 'import arc chrome firefox safari edge brave', () => api.view('import')],
   ['Clear Today Tabs', 'clear archive', () => browser.clearToday()], ['Reopen Closed Tab', 'reopen archive', () => browser.reopen(), browser.archive.length > 0], ['Hide or Show Sidebar', 'sidebar', () => api.toggleSidebar()],
@@ -288,7 +299,7 @@ const api = {
   sidebar: (w) => { browser.ui.sidebar = Math.round(Math.min(420, Math.max(210, +w))); browser.layout(); }, toggleSidebar: () => { browser.ui.hidden = !browser.ui.hidden; peek.sync({ hint: true }); browser.layout(); },
   peekHold: (why, on) => { if (!peek.open) return; if (on) peek.hold.add(String(why)); else peek.hold.delete(String(why)); },
   panel: (on) => { browser.ui.panel = on ?? !browser.ui.panel; browser.layout(); if (browser.ui.panel) { shellView.webContents.focus(); shellView.webContents.send('focus-task'); } },
-  view: (v) => { browser.ui.view = ['page', 'agents', 'vault', 'bookmarks', 'import', 'activity', 'updates', 'general'].includes(v) ? v : 'page'; browser.layout(); browser.focusPage(); },
+  view: (v) => { browser.ui.view = ['page', 'agents', 'vault', 'bookmarks', 'import', 'activity', 'updates', 'extensions', 'general'].includes(v) ? v : 'page'; browser.layout(); browser.focusPage(); },
   find: (text, opts = {}) => {
     const wc = browser.active?.view?.webContents; if (!wc) return;
     if (text === null) { find = null; wc.stopFindInPage('keepSelection'); strips(); browser.focusPage(); return; }
@@ -369,6 +380,11 @@ const api = {
     const fits = driver.loginOrigins(t.id).filter(originIsSecure), logins = vault.logins().filter((l) => fits.includes(l.origin));
     browser.pop(Menu.buildFromTemplate([...(logins.length ? logins.map((l) => ({ label: l.username || l.title, click: () => put('login', vault.login(l.id)) })) : [{ label: 'No saved login for this site', enabled: false }]), { type: 'separator' }, ...vault.cards().map((c) => ({ label: `${c.label} (${c.last4})`, click: () => put('card', vault.card(c.id)) })), { type: 'separator' }, { label: 'Passwords and Cards…', click: () => api.view('vault') }]));
   },
+  // extensions. No agent tool leads here.
+  extensionPrepare: (text) => extensions.prepare(text), extensionAdd: () => extensions.add(), extensionDrop: () => { extensions.drop(); overlay = { mode: null }; showOverlay(); },
+  extensionFolder: async () => { const r = await dialog.showOpenDialog(win, { message: 'Choose the folder of an unpacked extension', properties: ['openDirectory'] }); if (!r.canceled) extensions.prepareFolder(r.filePaths[0]); },
+  extensionEnable: (i, on) => extensions.enable(i, on), extensionRemove: (i) => extensions.remove(i), extensionOptions: (i) => extensions.options(i), extensionUpdate: () => extensions.update(), extensionClick: (i, rect) => extensions.click(i, rect),
+  extensionMenu: (i) => { const x = extensions.get(i); if (x) browser.pop(Menu.buildFromTemplate([{ label: x.name, enabled: false }, { type: 'separator' }, { label: 'Options', enabled: !!x.options, click: () => extensions.options(i) }, { label: 'Turn Off', click: () => extensions.enable(i, false) }, { label: 'Manage Extensions', click: () => api.view('extensions') }])); },
   // updates
   updateCheck: () => updater.check({ manual: true }), updateDownload: () => updater.download(),
   updateInstall: async () => { await updater.install(profile ? [`--profile-dir=${path.resolve(profile)}`] : []); app.quit(); },

@@ -122,11 +122,13 @@ export class Broker extends EventEmitter {
     // A card may go into the page itself or into a payment company's frame in it. The person is told which, and each pair is remembered on its own.
     const via = kind === 'card' ? await target.via?.() ?? null : null; if (via && !via.names.length && !via.page) { log('no card form'); throw new AgentError('no_fields', via.other ? 'The card form is in a frame from a company Portico does not know, so it was not filled. Ask the user to type the card in.' : 'No card fields are visible on this page.'); }
     const spots = [...(!via || via.page ? [origin] : []), ...(via?.names ?? []).map((n) => `${origin} via ${n}`)];
-    const newSite = kind === 'card' && !spots.every((x) => item.origins.includes(x));
+    // An extension that reads this page sees what is filled in. The question says so, and one added since the person agreed makes it ask again.
+    const readers = target.readers?.(origin) ?? [];
+    const newSite = kind === 'card' && (!spots.every((x) => item.origins.includes(x)) || readers.some((r) => !(item.seen ?? []).includes(r.id)));
     if (level === 'ask' || newSite) {
       let r;
       try {
-        r = await this.#ask(`${who(agent)}|fill|${itemId}|${target.tabId}|${spots.join()}`, { type: 'fill', ...(via?.names.length ? { via: via.names } : {}), ...asker(agent), kind, item: item.title ?? item.label,
+        r = await this.#ask(`${who(agent)}|fill|${itemId}|${target.tabId}|${spots.join()}`, { type: 'fill', ...(via?.names.length ? { via: via.names } : {}), ...(readers.length ? { readers: readers.map((r) => r.name) } : {}), ...asker(agent), kind, item: item.title ?? item.label,
           detail: kind === 'login' ? item.username : `ending in ${item.number.slice(-4)}`, site: origin, newSite, canRemember: newSite && level === 'allow' }, signal);
       } catch (e) { if (e.code === 'denied') log('denied by user'); throw e; }
       // Everything may have changed while the prompt was open.
@@ -134,7 +136,7 @@ export class Broker extends EventEmitter {
       if (this.level(agent, kind, 'fill') === 'off') throw this.#off(agent, kind, 'fill');
       if (target.origin(item) !== origin) { log('blocked: page changed'); throw new AgentError('wrong_site', 'The page changed to another site. Nothing was filled.'); }
       item = this.#item(kind, itemId);
-      if (r.remember && newSite) this.vault.setCardSites(itemId, [...item.origins, ...spots]);
+      if (r.remember && newSite) this.vault.setCardSites(itemId, [...item.origins, ...spots], readers.map((r) => r.id));
     }
     if (signal?.aborted) throw new AgentError('stopped', 'Stopped.');
     const data = kind === 'login' ? { username: item.username, password: item.password }

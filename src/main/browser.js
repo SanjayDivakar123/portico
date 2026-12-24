@@ -7,6 +7,8 @@ import { id, readJson, writeJson, webOrigin, sameSite, AgentError } from '../cor
 const GAP = 8, STRIP = 44, PANEL = 348, DOT = ['violet', 'blue', 'teal', 'green', 'amber', 'rose', 'slate'];
 const HOUR = 3600_000, MAX_HISTORY = 12_000;
 const PAGE_PRELOAD = path.join(import.meta.dirname, '../preload/page.cjs');
+// An extension may move between its own pages, not into another extension's.
+const ownPage = (t, url) => { const x = /^chrome-extension:\/\/[a-p]{32}\//.exec(url)?.[0]; return !!x && t.url.startsWith(x); };
 const sleep = (ms, signal) => new Promise((r, j) => { const t = setTimeout(r, ms); signal?.addEventListener('abort', () => { clearTimeout(t); j(new AgentError('stopped', 'Stopped.')); }, { once: true }); });
 export const SEARCH = { google: ['Google', 'https://www.google.com/search?q='], duckduckgo: ['DuckDuckGo', 'https://duckduckgo.com/?q='], bing: ['Bing', 'https://www.bing.com/search?q='], brave: ['Brave Search', 'https://search.brave.com/search?q='] };
 
@@ -88,7 +90,7 @@ export class Browser extends EventEmitter {
     const view = webContents ?? new WebContentsView({ webPreferences: this.webPreferences(space) });
     t.view = view; t.error = null;
     view.setBorderRadius(10); view.setBackgroundColor('#ffffff'); view.setVisible(false);
-    this.wire(t, view.webContents);
+    this.wire(t, view.webContents); this.emit('attached', t, view.webContents);
     if (!webContents) view.webContents.loadURL(t.url).catch(() => {});
     return view.webContents;
   }
@@ -99,7 +101,7 @@ export class Browser extends EventEmitter {
     wc.on('did-start-loading', () => up({ loading: true }, live));
     wc.on('did-stop-loading', () => { up({ loading: false }, live); this.emit('loaded', t); });
     wc.on('did-start-navigation', (e) => { if (e.isMainFrame && !e.isSameDocument) { up({ error: null, waiting: false }, live); this.layout(); } });
-    wc.on('did-navigate', (_e, url) => { if (webOrigin(url)) { up({ url, title: '', favicon: webOrigin(url) === webOrigin(t.url) ? t.favicon : null }); this.visit(url); } this.emit('navigated', t); });
+    wc.on('did-navigate', (_e, url) => { if (ownPage(t, url)) up({ url }); if (webOrigin(url)) { up({ url, title: '', favicon: webOrigin(url) === webOrigin(t.url) ? t.favicon : null }); this.visit(url); } this.emit('navigated', t); });
     wc.on('did-navigate-in-page', (_e, url, main) => { if (main && webOrigin(url)) up({ url }); });
     wc.on('did-fail-load', (_e, code, desc, url, main) => { if (main && code !== -3) { up({ error: { code, desc, url }, url: webOrigin(url) ? url : t.url, title: t.title || 'Page not available' }); this.layout(); } });
     wc.on('render-process-gone', (_e, d) => { if (d.reason === 'clean-exit') return; up({ error: { code: 0, desc: 'This page stopped working.', url: t.url } }, live); this.layout(); });
@@ -117,7 +119,7 @@ export class Browser extends EventEmitter {
     wc.on('focus', () => { const s = this.splitOf(t.id); if (s && this.space.active !== t.id && s.ids.includes(this.space.active)) { this.space.active = t.id; this.layout(); } });
     wc.on('found-in-page', (_e, r) => this.emit('found', r));
     const guard = (e, url) => {
-      if (webOrigin(url) || url === 'about:blank' || url.startsWith('blob:http')) return;
+      if (webOrigin(url) || ownPage(t, url) || url === 'about:blank' || url.startsWith('blob:http')) return;
       e.preventDefault();
       if (/^(mailto|tel):/i.test(url) && t.id === this.space.active && !this.agentLive.has(t.id)) os.openExternal(url).catch(() => {});
     };
@@ -149,10 +151,10 @@ export class Browser extends EventEmitter {
     const t = this.tabs.get(tid); if (!t) return;
     this.spaceId = t.spaceId; this.space.active = tid; t.last = Date.now(); this.ui.view = 'page';
     for (const i of this.splitOf(tid)?.ids ?? [tid]) this.ensure(this.tabs.get(i));
-    this.layout(); this.focusPage();
+    this.layout(); this.focusPage(); this.emit('shown', t);
   }
   focusPage() { if (this.overlayView.getVisible()) return; const wc = this.active?.view?.webContents; if (wc && this.ui.view === 'page') wc.focus(); else this.shellView.webContents.focus(); }
-  unload(t) { const v = t.view; if (!v) return; t.view = null; t.loading = false; t.error = null; this.agentLive.delete(t.id); if (this.full === t.id) this.full = null; if (!this.win.isDestroyed()) this.win.contentView.removeChildView(v); if (!v.webContents.isDestroyed()) v.webContents.close({ waitForBeforeUnload: false }); }
+  unload(t) { const v = t.view; if (!v) return; this.emit('detached', t, v.webContents); t.view = null; t.loading = false; t.error = null; this.agentLive.delete(t.id); if (this.full === t.id) this.full = null; if (!this.win.isDestroyed()) this.win.contentView.removeChildView(v); if (!v.webContents.isDestroyed()) v.webContents.close({ waitForBeforeUnload: false }); }
   drop(t) {
     this.unload(t);
     this.splits = this.splits.filter((s) => !s.ids.includes(t.id));
@@ -285,6 +287,7 @@ export class Browser extends EventEmitter {
     if (p.isEditable) items.push(...(p.dictionarySuggestions ?? []).slice(0, 4).map((s) => ({ label: s, click: () => wc.replaceMisspelling(s) })), { role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' });
     else if (p.selectionText) items.push({ role: 'copy' }, { label: `Search for “${p.selectionText.trim().slice(0, 24)}”`, click: () => this.create({ url: this.searchUrl(p.selectionText.trim()) }) });
     else if (!p.linkURL) items.push({ label: 'Back', enabled: wc.navigationHistory.canGoBack(), click: () => this.nav('back', t.id) }, { label: 'Forward', enabled: wc.navigationHistory.canGoForward(), click: () => this.nav('forward', t.id) }, { label: 'Reload', click: () => this.nav('reload', t.id) }, { type: 'separator' }, { label: 'Copy Page Address', click: () => clipboard.writeText(t.url) });
+    const more = this.extra?.(wc, p) ?? []; if (more.length) items.push({ type: 'separator' }, ...more);
     items.push({ type: 'separator' }, { label: 'Inspect', click: () => wc.inspectElement(p.x, p.y) });
     this.pop(Menu.buildFromTemplate(items));
   }

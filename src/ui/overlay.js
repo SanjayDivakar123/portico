@@ -42,14 +42,25 @@ function Review({ p, s }) {
 function Ask({ p }) {
   const [ready, setReady] = useState(false), [rem, setRem] = useState(false); useEffect(() => { const t = setTimeout(() => setReady(true), 700); return () => clearTimeout(t); }, []); // so a click or key meant for the page cannot approve
   const answer = (y) => quiet('answer', p.id, y, { remember: rem });
+  if (p.type === 'extension') return html`<div class="box ask" role="alertdialog"><h1>${p.name} wants more access</h1><ul class="can">${p.can.map((c) => html`<li>${c}</li>`)}</ul><div class="acts"><button class="btn" onClick=${() => answer(false)}>Don’t Allow</button><button class="btn main" disabled=${!ready} onClick=${() => answer(true)}>Allow</button></div></div>`;
   if (p.type === 'permission') return html`<div class="box ask" role="alertdialog"><h1>Allow ${host(p.site)} to ${p.what}?</h1><p>Your answer is kept until you quit.</p><div class="acts"><button class="btn" onClick=${() => answer(false)}>Don’t Allow</button><button class="btn main" disabled=${!ready} onClick=${() => answer(true)}>Allow</button></div></div>`;
   if (p.type === 'unlock') return html`<${Unlock} title=${p.kind === 'save' ? `${p.agentName} wants to save a password` : `${p.agentName} wants to use a saved ${p.kind === 'card' ? 'card' : 'password'}`} text="You gave it access, but the vault is locked. Unlock it to continue." cancel=${{ go: () => answer(false) }} />`;
   const card = p.kind === 'card', reveal = p.type === 'reveal', what = { password: 'password', username: 'username', number: 'full card number', cvc: 'security code', exp: 'expiry date', holder: 'name on card' }[p.field];
   return html`<div class="box ask" role="alertdialog"><h1>${reveal ? `Show ${p.agentName} your ${what}?` : `Let ${p.agentName} fill in your ${card ? 'card' : 'password'}?`}</h1>
     <dl class="facts"><div><dt>${card ? 'Card' : 'Login'}</dt><dd>${p.item}${p.detail ? html`<span class="mute"> · ${p.detail}</span>` : null}</dd></div>${p.site ? html`<div><dt>${p.via ? 'Shop' : 'Site'}</dt><dd>${p.site}</dd></div>` : null}${p.via ? html`<div><dt>Goes to</dt><dd>${p.via.join(', ')}<span class="mute"> · card form inside the page</span></dd></div>` : null}</dl>
+    ${p.readers ? html`<div class="note"><${Icon} n="puzzle" /><span>${p.readers.length === 1 ? `The extension ${p.readers[0]} can` : `${p.readers.length} extensions can`} read this page, including what is filled in${p.readers.length > 1 ? `: ${p.readers.join(', ')}` : ''}.</span></div>` : null}
     ${reveal ? html`<div class="note"><${Icon} n="alert" /><span>The value itself goes to the agent and its AI provider. You cannot take it back.</span></div>` : p.newSite ? html`<div class="note"><${Icon} n="alert" /><span>No agent has been cleared to use this card on this site. Check that the address is right.</span></div>` : html`<p>It fills ${p.via ? 'the card form' : 'the page'} directly and does not submit anything. ${p.agentName} does not see the ${card ? 'number' : 'password'}.</p>`}
     ${p.canRemember ? html`<label class="rem"><input type="checkbox" checked=${rem} onChange=${(e) => setRem(e.target.checked)} />Don’t ask again for this card on this site</label>` : null}
     <div class="acts"><button class="btn" onClick=${() => answer(false)}>Don’t Allow</button><button class="btn main" disabled=${!ready} onClick=${() => answer(true)}>${reveal ? 'Show Once' : rem ? 'Fill and Remember' : 'Fill Once'}</button></div></div>`;
+}
+function Extension({ s }) {
+  const x = s.overlay.ext, [ready, setReady] = useState(false), [wait, setWait] = useState(false), [err, setErr] = useState(''); useEffect(() => { const t = setTimeout(() => setReady(true), 700); return () => clearTimeout(t); }, []);
+  const go = () => { setWait(true); call('extensionAdd').then(() => quiet('view', 'extensions').then(() => quiet('closeOverlay')), (e) => { setErr(e.message); setWait(false); }); };
+  return html`<div class="box ask wide" role="alertdialog"><div class="xh">${x.icon ? html`<img src=${x.icon} width="40" height="40" alt="" />` : html`<span class="xi"><${Icon} n="puzzle" s="20" /></span>`}<div><h1>${x.known ? 'Replace' : 'Add'} ${x.name}?</h1><small class="mute">Version ${x.version}${x.folder ? ` · from ${x.folder}` : ' · Chrome Web Store'}</small></div></div>
+    <div><p>It can:</p><ul class="can">${x.can.length ? x.can.map((c) => html`<li>${c}</li>`) : html`<li>Nothing that needs a warning</li>`}</ul></div>
+    ${x.reads ? html`<div class="note"><${Icon} n="alert" /><span>An extension that can read a page also sees passwords and cards you or an agent fill in there. It cannot open your vault or answer Portico’s questions. Add it only if you trust who made it.</span></div>` : null}
+    ${x.lacks.length ? html`<p>Portico does not have everything it asks for (${x.lacks.join(', ')}), so parts of it may not work.</p>` : null}${err ? html`<p class="err">${err}</p>` : null}
+    <div class="acts"><button class="btn" onClick=${() => quiet('extensionDrop')}>${err ? 'Close' : 'Cancel'}</button>${err ? null : html`<button class="btn main" disabled=${!ready || wait} onClick=${go}>${wait ? 'Adding…' : 'Add Extension'}</button>`}</div></div>`;
 }
 function Space({ s }) {
   const old = s.spaces.find((x) => x.id === s.overlay.space), [name, setName] = useState(old?.name ?? ''), [color, setColor] = useState(old?.color ?? 'teal'), [own, setOwn] = useState(false); const ref = useRef(); useEffect(() => { ref.current.focus(); ref.current.select(); }, []);
@@ -69,6 +80,7 @@ function App() {
   if (p) return html`<div class="veil hard" />${s.prompts.length > 1 || p.taskText ? html`<div class="from">${p.taskText ? html`<span>Task: ${p.taskText}</span>` : null}${s.prompts.length > 1 ? html`<b>1 of ${s.prompts.length}</b>` : null}</div>` : null}<${p.type === 'save' ? Review : Ask} key=${p.id} p=${p} s=${s} />`;
   if (o.mode === 'command') return html`<${Bar} key=${o.n} s=${s} />`;
   if (o.mode === 'folder') return html`<${Folder} key=${o.n} s=${s} />`;
+  if (o.mode === 'extension' && o.ext) return html`<div class="veil hard" /><${Extension} key=${o.n} s=${s} />`;
   if (o.mode === 'space') return html`<${Space} key=${o.n} s=${s} />`;
   if (o.mode === 'create') return html`<div class="veil hard" /><${Create} key=${o.n} s=${s} />`;
   if (o.mode === 'unlock') return html`<div class="veil hard" /><${Unlock} key=${o.n} title="Unlock the vault" text=${o.save ? `Then the password for ${host(o.save.site)} is saved.` : 'Your passwords and cards are locked.'} label=${o.save ? 'Unlock and Save' : 'Unlock'} cancel=${{ go: () => quiet('closeOverlay'), after: () => (o.save ? call('saveOffer', true) : Promise.resolve()).finally(() => quiet('closeOverlay')) }} />`;

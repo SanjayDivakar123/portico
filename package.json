@@ -1,7 +1,7 @@
 {
   "name": "portico",
   "productName": "Portico",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "license": "MIT",
   "description": "A sidebar browser your own agents can use, with permissions you control.",
@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.3",
+    "electron-chrome-extensions": "4.10.0",
     "htm": "3.1.1",
     "selfsigned": "5.5.0",
     "zod": "4.6.7"

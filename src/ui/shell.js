@@ -46,6 +46,7 @@ function Sidebar({ s }) {
     <div class="addr"><button class=${`u ${a ? '' : 'none'}`} title=${a?.url ?? ''} onClick=${() => quiet('command', true)}>${a ? host(a.url) : 'Search or enter address'}</button>
       ${a && /^http:\/\/(?!localhost|127\.|\[::1\])/.test(a.url) ? html`<span class="mute" title="This page is not encrypted" style="padding-right:5px"><${Icon} n="alert" s="14" /></span>` : null}
       ${a && s.vault.exists ? html`<button class="ib" title="Fill password or card (⇧⌘L)" aria-label="Fill password or card" style=${s.vault.here ? 'color:var(--accent)' : ''} onClick=${() => quiet('fillMine')}><${Icon} n="key" s="15" /></button>` : null}</div>
+    ${s.toolbar.length ? html`<div class="exts" role="toolbar" aria-label="Extensions">${s.toolbar.map((x) => html`<button key=${x.id} class="ib" title=${x.title} aria-label=${x.title} onClick=${(e) => { const b = e.currentTarget.getBoundingClientRect(); quiet('extensionClick', x.id, { x: b.x, y: b.y, width: b.width, height: b.height }); }} onContextMenu=${() => quiet('extensionMenu', x.id)}>${x.icon ? html`<img src=${x.icon} width="17" height="17" alt="" />` : html`<${Icon} n="puzzle" />`}${x.text ? html`<i style=${x.color ? `background:${x.color}` : ''}>${x.text}</i>` : null}</button>`)}</div>` : null}
     <div class="lists">
       <div class="name"><button onClick=${() => quiet('spaceDialog', space.id)}>${space.name}</button></div>
       <${TabList} tabs=${pinned} s=${s} pinned=${true} />
@@ -72,8 +73,13 @@ function Strips({ s }) {
       ${tab && !shown ? html`<button class="btn" onClick=${() => quiet('watch', tab.id)}>Watch</button>` : null}<button class="btn stop" title="Stop (⌘.)" onClick=${() => (one?.taskId ? quiet('stopTask', one.taskId) : quiet('stop', same ? act[0].agentId : undefined))}>${act.length > 1 ? 'Stop All' : 'Stop'}</button></div>`);
   }
   if (s.saveOffer) { const o = s.saveOffer, update = o.act === 'update'; out.push(html`<div class="strip" key="save" role="status" style=${place(out.length)}><${Icon} n="key" /><span class="g">${update ? 'Update' : 'Save'} the password${o.username ? html` for <b>${o.username}</b>` : ''} on ${host(o.site)}?</span><button class="btn" onClick=${() => quiet('neverSave')}>Never for This Site</button><button class="btn" onClick=${() => quiet('saveOffer', false)}>Not Now</button><button class="btn main" onClick=${() => quiet('saveOffer', true)}>${o.vault === 'none' ? 'Set Up Vault and Save' : o.vault === 'locked' ? 'Unlock and Save' : update ? 'Update' : 'Save'}</button></div>`); }
+  if (s.storeOffer) out.push(html`<${StoreOffer} key="store" x=${s.storeOffer} style=${place(out.length)} />`);
   if (s.find) out.push(html`<${Find} key="find" s=${s} style=${place(out.length)} />`);
   return out;
+}
+function StoreOffer({ x, style }) {
+  const [st, setSt] = useState(''), go = () => { setSt('wait'); call('extensionPrepare', x.id).then(() => setSt(''), (e) => setSt(e.message)); };
+  return html`<div class="strip" style=${style}><${Icon} n="puzzle" /><span class=${`g ${st && st !== 'wait' ? 'err' : ''}`}>${st && st !== 'wait' ? st : `Use ${x.name} in Portico`}</span><button class="btn main" disabled=${st === 'wait'} onClick=${go}>${st === 'wait' ? 'Getting it…' : 'Add to Portico'}</button></div>`;
 }
 function Find({ s, style }) {
   const ref = useRef(); useEffect(() => { const f = () => { ref.current?.focus(); ref.current?.select(); }; f(); return window.portico.on('focus-find', f); }, []);
@@ -219,7 +225,19 @@ function ImportView({ s }) {
       ${csv ? html`<p class=${csv.err ? 'err' : 'mute'} style="margin-top:8px" role="status">${csv.err ?? `${count(csv.added, 'password')} added, ${csv.skipped} skipped (already saved, or not a secure website).${csv.gone ? ' The export file is deleted.' : ''}`}</p>` : null}` : null}
     <h2>Not copied</h2><p class="mute">Logins (cookies) stay where they are, so you will sign in to each site again. Saved cards are not copied either.</p></div>`;
 }
-const Again = ({ list }) => html`<div class="list">${list.map((x) => html`<div class="item" key=${x.id}><div class="l"><div>${x.name}</div><div><small>${x.store ? (x.on ? '' : 'Was turned off') : 'Firefox add-on. Look for a Chrome version.'}</small></div></div></div>`)}</div>`;
+function ExtensionsView({ s }) {
+  const [link, setLink] = useState(''), [err, setErr] = useState(''), [wait, setWait] = useState(''), [sure, setSure] = useState(null); const go = (what, ...a) => { setErr(''); setWait(what); return call(what, ...a).then((r) => { setWait(''); return r; }, (e) => { setWait(''); setErr(e.message); }); };
+  return html`<div><h1>Extensions</h1><p class="lead">Add-ons made for Chrome. Many work, some only partly, because Portico does not have every Chrome feature. Agents cannot add, change or use them.</p>
+    <form class="acts" onSubmit=${(e) => { e.preventDefault(); if (link.trim()) go('extensionPrepare', link).then((r) => r && setLink('')); }}><input class="field" aria-label="Chrome Web Store address" placeholder="Paste a Chrome Web Store address" value=${link} onInput=${(e) => { setLink(e.target.value); setErr(''); }} /><button class="btn main" disabled=${!link.trim() || wait === 'extensionPrepare'}>${wait === 'extensionPrepare' ? 'Getting it…' : 'Add'}</button></form>
+    <div class="acts" style="margin-top:8px"><button class="btn" onClick=${() => quiet('choose', { kind: 'url', url: 'https://chromewebstore.google.com/' }, 'new')}>Open Chrome Web Store</button><button class="btn" onClick=${() => go('extensionFolder')}>Load from a Folder</button>${s.extensions.some((x) => x.source === 'store') ? html`<button class="btn" disabled=${wait === 'extensionUpdate'} onClick=${() => go('extensionUpdate')}>${wait === 'extensionUpdate' ? 'Checking…' : 'Check for New Versions'}</button>` : null}</div>
+    ${err ? html`<p class="err" role="alert" style="margin-top:10px">${err}</p>` : null}
+    ${s.extensions.length ? html`<h2>Yours</h2>${s.extensions.map((x) => html`<div class=${`ext ${x.enabled ? '' : 'off'}`} key=${x.id}><div class="hd">${x.icon ? html`<img src=${x.icon} width="32" height="32" alt="" />` : html`<span class="xi"><${Icon} n="puzzle" /></span>`}<div class="l"><b>${x.name}</b> <small class="mute">${x.version}${x.folder ? ' · from a folder' : ''}</small><div class="mute">${x.about}</div></div><label class="onoff"><input type="checkbox" checked=${x.enabled} aria-label=${`${x.name} on`} onChange=${(e) => go('extensionEnable', x.id, e.target.checked)} />${x.enabled ? 'On' : 'Off'}</label></div>
+      ${x.error ? html`<p class="err">It does not start: ${x.error}</p>` : null}${x.next ? html`<div class="note">Version ${x.next.version} wants to do more: ${x.next.more.join('; ')}. <button class="link" onClick=${() => go('extensionPrepare', x.id)}>Review</button></div>` : null}
+      <ul class="notes">${x.can.map((c) => html`<li>${c}</li>`)}${x.lacks.length ? html`<li class="mute">May miss: ${x.lacks.join(', ')}</li>` : null}</ul>
+      <div class="acts">${x.options ? html`<button class="btn" disabled=${!x.enabled} onClick=${() => quiet('extensionOptions', x.id)}>Options</button>` : null}<button class="btn danger" onClick=${() => (sure === x.id ? go('extensionRemove', x.id) : setSure(x.id))}>${sure === x.id ? 'Really Remove?' : 'Remove'}</button></div></div>`)}` : null}</div>`;
+}
+const Again = ({ list, s }) => html`<div class="list">${list.map((x) => html`<div class="item" key=${x.id}><div class="l"><div>${x.name}</div><div><small>${x.store ? (x.on ? '' : 'Was turned off') : 'Firefox add-on. Look for a Chrome version.'}</small></div></div>${x.store ? (s.extensions.some((y) => y.id === x.id) ? html`<span class="mute" style="padding-right:8px">Added</span>` : html`<${AddAgain} id=${x.id} />`) : null}</div>`)}</div>`;
+function AddAgain({ id }) { const [st, setSt] = useState(''); return html`${st && st !== 'wait' ? html`<small class="err">${st}</small>` : null}<button class="btn" disabled=${st === 'wait'} onClick=${() => { setSt('wait'); call('extensionPrepare', id).then(() => setSt(''), (e) => setSt(e.message)); }}>${st === 'wait' ? 'Getting it…' : 'Add'}</button>`; }
 const size = (n) => `${Math.round(n / 1e6)} MB`;
 const Notes = ({ list }) => html`<ul class="notes">${list.map((n) => html`<li>${n}</li>`)}</ul>`;
 function Updates({ s }) {
@@ -246,7 +264,7 @@ function General({ s }) {
     <div class="opt"><div class="l">Lock the vault<small>It also locks when the screen locks, unless you choose “Only when I quit”.</small></div>${pick('lockMinutes', [[15, 'After 15 minutes away'], [60, 'After 1 hour away'], [240, 'After 4 hours away'], [0, 'Only when I quit']])}</div>
     <div class="opt"><div class="l">History and closed tabs<small>Used for suggestions. Stored only on this Mac.</small></div><button class="btn" onClick=${() => call('clearHistory').then(() => setCleared(true))}>${cleared ? 'Cleared' : 'Clear'}</button></div></div>`;
 }
-const VIEWS = [['agents', 'Agents', 'agent', Agents], ['vault', 'Passwords and Cards', 'key', VaultView], ['bookmarks', 'Bookmarks', 'star', BookmarksView], ['import', 'Import', 'inbox', ImportView], ['activity', 'Vault Activity', 'history', ActivityView], ['updates', 'Updates', 'update', Updates], ['general', 'General', 'gear', General]];
+const VIEWS = [['agents', 'Agents', 'agent', Agents], ['vault', 'Passwords and Cards', 'key', VaultView], ['bookmarks', 'Bookmarks', 'star', BookmarksView], ['extensions', 'Extensions', 'puzzle', ExtensionsView], ['import', 'Import', 'inbox', ImportView], ['activity', 'Vault Activity', 'history', ActivityView], ['updates', 'Updates', 'update', Updates], ['general', 'General', 'gear', General]];
 function Settings({ s }) {
   const V = VIEWS.find((v) => v[0] === s.ui.view)[3];
   return html`<div class="set"><nav>${VIEWS.map(([k, l, i]) => html`<button aria-current=${k === s.ui.view} onClick=${() => quiet('view', k)}><${Icon} n=${i} />${l}</button>`)}<span class="sp" /><button onClick=${() => quiet('view', 'page')}><${Icon} n="back" />Back to Tabs</button></nav><div class="body"><${V} key=${s.ui.view} s=${s} /></div></div>`;

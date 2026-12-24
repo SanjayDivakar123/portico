@@ -14,4 +14,4 @@ If shipping under the GPL is acceptable, a YARC fork would bring extensions, ad 
 
 The main cost of Electron is Google sign-in, which Google can block, and no protected video. Flecha left Electron for that reason. The vault, pairing, permissions, tasks and MCP server in `src/core` do not depend on Electron, so they can move to a Chromium fork later.
 
-Libraries: the official MCP SDK, zod, selfsigned (certificate), htm with Preact (UI). All MIT or Apache-2.0.
+Libraries: the official MCP SDK, zod, selfsigned (certificate), htm with Preact (UI). `electron-chrome-extensions` for extension support; it was GPL or paid until October 2026 and is MIT from version 4.10.0, which is the one used. All MIT or Apache-2.0.

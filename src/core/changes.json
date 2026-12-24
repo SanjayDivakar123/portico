@@ -1,4 +1,10 @@
 {
+ "0.7.0": [
+  "Chrome extensions: open one in the Chrome Web Store and press Add to Portico, or load one from a folder. Settings, Extensions lists them.",
+  "Dark Reader, uBlock Origin Lite and Vimium work. Bitwarden, Grammarly and Google Translate work partly. Tampermonkey does not.",
+  "Before adding, you see what an extension can do. One that can read a page also sees passwords and cards filled in there, and questions from agents now name such extensions.",
+  "Extensions from an imported browser can be added again with one press."
+ ],
  "0.6.0": [
   "Saved cards now fill into the card forms of Stripe, Adyen, Braintree, Square and Checkout.com, which many shops use.",
   "The question names both the shop and the payment company. Nothing is ever submitted for you.",

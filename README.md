@@ -20,6 +20,10 @@ Upgrading keeps your spaces, tabs, vault, agents and tasks.
 
 After you sign in somewhere, Portico offers to save the password in its encrypted vault, or to update it. The first time, it helps you set the vault up. Choose **Never for This Site** to stop it on one site.
 
+## Extensions
+
+Open an extension in the Chrome Web Store and press **Add to Portico**, or go to Settings, **Extensions**. You see what it can do before it is added. An extension that can read a page can also read passwords and cards that are filled in there.
+
 ## Coming from another browser
 
 Settings, **Import**: Arc, Chrome, Firefox, Safari, Edge, Brave, Vivaldi, Opera and Chromium. Bookmarks, history, open and pinned tabs, and Arc's spaces and folders. Passwords come in through the other browser's own export file. Logins (cookies) are not copied. Nothing in the other browser is changed.
@@ -77,7 +81,8 @@ Set per agent, under Agents:
 
 ## Known limits
 
-- No Chrome extensions, Netflix-style protected video, sync or ad blocking.
+- Extensions: many work, some only partly, a few not at all. See [docs/EXTENSIONS.md](docs/EXTENSIONS.md).
+- No Netflix-style protected video, no sync, no built-in ad blocker (uBlock Origin Lite works).
 - Card forms inside a frame fill for Stripe, Adyen, Braintree, Square and Checkout.com. Frames of other payment companies do not. PayPal, Apple Pay and Google Pay are not card forms.
 - Google may refuse sign-in from browsers that are not Chrome, Safari or Firefox.
 - One window. Split view shows two tabs.

@@ -43,6 +43,15 @@ A random key encrypts the contents (AES-256-GCM). The passphrase wraps that key 
 
 A tab's owner is what gives an agent access to it, and what the tag in the sidebar shows. Both end together: when the task the tab was opened in finishes, fails or is stopped, or after five minutes without a call outside a task. Not while a call is running or a question is waiting for the person.
 
+## Extensions
+
+- Packages from the store are checked against two signatures, the extension's own key and Google's store key, before they are unpacked. Links, paths that lead out of the folder and oversized packages are refused.
+- Nothing runs before the person has seen the list of what it can do. An update that wants more waits for the person.
+- Extensions run in the web pages' sessions. The browser's own window, vault, questions and settings live in a separate session that has none. Extensions cannot open `portico-ui:` or `file:` addresses.
+- Each message is checked to come from the extension it claims to come from. Cookie access follows the extension's own site list. Extensions cannot start or talk to other apps.
+- **An extension that can read a page can read what is filled into it.** The add dialog says so. Questions name these extensions, and a card remembered for a shop asks again after another one was added. With Allow for passwords there is no question, so the only warning is the one when adding.
+- Agents have no tool to add, change or remove extensions, and tabs with extension pages are hidden from them.
+
 ## Card forms in payment frames
 
 - Only exact https hosts of five payment companies (`src/core/providers.js`). The main process reads the frame's real origin, before asking and again right before sending, and the frame checks its own address too.

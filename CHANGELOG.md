@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+
+- Added: Chrome extensions from the Chrome Web Store or an unpacked folder, with toolbar buttons, popups, options, on/off, remove and updates. What works is listed in docs/EXTENSIONS.md; it is not everything.
+- Added: questions about filling a password or card name the extensions that can read the page. A remembered card asks again after a new one is added.
+- Agents have no tool for extensions and cannot see extension pages.
+
 ## 0.6.0
 
 - Added: saved cards fill into payment frames from Stripe, Adyen, Braintree, Square and Checkout.com, including forms with one frame per field. The question names the shop and the payment company, and each pair is remembered on its own.
